@@ -40,6 +40,93 @@ final class FirebaseRestTeamClient {
         return safeIdPattern.firstMatch(in: id, options: [], range: range) != nil
     }
 
+    static func extractUidFromJwt(_ token: String?) -> String? {
+        guard let raw = token?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let segments = raw.split(separator: ".")
+        guard segments.count == 3 else { return nil }
+        var base64 = String(segments[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = base64.count % 4
+        if remainder != 0 {
+            base64 += String(repeating: "=", count: 4 - remainder)
+        }
+        guard let payloadData = Data(base64Encoded: base64),
+              let json = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any] else {
+            return nil
+        }
+        let candidate = (json["user_id"] as? String) ?? (json["sub"] as? String)
+        guard let uid = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !uid.isEmpty,
+              isSafeId(uid) else {
+            return nil
+        }
+        return uid
+    }
+
+    static func inferProjectId(from baseURL: String) -> String? {
+        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = URL(string: trimmed),
+              parsed.scheme?.lowercased() == "https",
+              let host = parsed.host?.lowercased() else {
+            return nil
+        }
+        if host.hasSuffix(".firebaseio.com") {
+            let sub = String(host.dropLast(".firebaseio.com".count))
+            let projectId = sub.hasSuffix("-default-rtdb")
+                ? String(sub.dropLast("-default-rtdb".count))
+                : sub
+            return isSafeId(projectId) ? projectId : nil
+        }
+        if host.hasSuffix(".firebasedatabase.app") {
+            let sub = String(host.dropLast(".firebasedatabase.app".count))
+            if let range = sub.range(of: "-default-rtdb.") {
+                let projectId = String(sub[..<range.lowerBound])
+                return isSafeId(projectId) ? projectId : nil
+            }
+            if let first = sub.split(separator: ".").first {
+                let projectId = String(first)
+                return isSafeId(projectId) ? projectId : nil
+            }
+        }
+        return nil
+    }
+
+    func resolveTeamId(baseURL: String, inviteCode: String, authToken: String?) async -> String {
+        let trimmed = inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("team_") && Self.isSafeId(trimmed) {
+            return trimmed.lowercased()
+        }
+        let upper = trimmed.uppercased()
+        guard upper.count == 6,
+              upper.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
+              let projectId = Self.inferProjectId(from: baseURL),
+              let url = URL(string: "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/(default)/documents/inviteCodes/\(upper)") else {
+            return upper
+        }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.httpMethod = "GET"
+        if let token = authToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let fields = obj["fields"] as? [String: Any],
+                  let teamIdField = fields["teamId"] as? [String: Any],
+                  let resolved = teamIdField["stringValue"] as? String,
+                  Self.isSafeId(resolved) else {
+                return upper
+            }
+            return resolved
+        } catch {
+            return upper
+        }
+    }
+
     static func locationsEndpoint(
         baseURL: String,
         teamId: String,

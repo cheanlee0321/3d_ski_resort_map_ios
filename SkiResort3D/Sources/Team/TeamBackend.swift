@@ -32,22 +32,31 @@ final class LocalDemoTeamBackend: ObservableObject, TeamBackend {
         while existingCodes.contains(code) {
             code = Self.generateInviteCode()
         }
-        let room = TeamRoom(inviteCode: code, name: name.isEmpty ? "Ski Squad" : name, leaderId: myId, publishedRoute: nil)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMyName = myName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let room = TeamRoom(inviteCode: code, name: trimmedName.isEmpty ? "Ski Squad" : trimmedName, leaderId: myId, publishedRoute: nil)
         joinedRooms.append(room)
-        setupDemoRoom(room, myName: myName, location: location)
+        setupDemoRoom(room, myName: trimmedMyName.isEmpty ? "Me" : trimmedMyName, location: location)
         return room
     }
 
     func joinRoom(code: String, myName: String, location: BridgeLocationPayload?) -> TeamRoom {
-        let normalized = TeamQrHelper.parseJoinCode(from: code)
-            ?? code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized: String
+        if trimmedCode.lowercased().hasPrefix("team_") && FirebaseRestTeamClient.isSafeId(trimmedCode) {
+            normalized = trimmedCode.lowercased()
+        } else {
+            normalized = TeamQrHelper.parseJoinCode(from: trimmedCode)
+                ?? trimmedCode.uppercased()
+        }
+        let trimmedMyName = myName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let existing = joinedRooms.first(where: { $0.inviteCode == normalized }) {
             return selectRoom(code: existing.inviteCode) ?? existing
         }
         saveCurrentMembers()
         let room = TeamRoom(inviteCode: normalized, name: "Team \(normalized)", leaderId: "demo-1", publishedRoute: nil)
         joinedRooms.append(room)
-        setupDemoRoom(room, myName: myName, location: location)
+        setupDemoRoom(room, myName: trimmedMyName.isEmpty ? "Me" : trimmedMyName, location: location)
         return room
     }
 
@@ -117,9 +126,26 @@ final class LocalDemoTeamBackend: ObservableObject, TeamBackend {
         }
     }
 
-    func buildDemoMultiReplay() -> BridgeMultiReplayPayload? {
+    func buildDemoMultiReplay(
+        anchorLat: Double? = nil,
+        anchorLon: Double? = nil,
+        anchorEle: Double? = nil
+    ) -> BridgeMultiReplayPayload? {
         guard !members.isEmpty else { return nil }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var dLat = 0.0
+        var dLon = 0.0
+        var dEle = 0.0
+        if let aLat = anchorLat, let aLon = anchorLon, let first = members.first {
+            let distM = GeoUtils.haversineDistanceMeters(lat1: first.lat, lon1: first.lon, lat2: aLat, lon2: aLon)
+            if distM > 25_000 {
+                dLat = aLat - first.lat
+                dLon = aLon - first.lon
+                if let aEle = anchorEle {
+                    dEle = aEle - (first.ele ?? aEle)
+                }
+            }
+        }
         let tracks: [(memberId: String, name: String, color: String, points: [TrackPoint])] = members.enumerated().map { idx, m in
             let pts: [TrackPoint] = (0...20).map { step in
                 let offset = Double(step) * 0.00018
@@ -128,9 +154,9 @@ final class LocalDemoTeamBackend: ObservableObject, TeamBackend {
                     trackId: "demo-\(m.id)",
                     seq: step,
                     timestampMs: nowMs + Int64(step * 2000),
-                    lat: m.lat - offset + Double(idx) * 0.00005,
-                    lon: m.lon + offset * 0.6,
-                    rawGpsEleM: (m.ele ?? 1000) - Double(step * 8),
+                    lat: (m.lat + dLat) - offset + Double(idx) * 0.00005,
+                    lon: (m.lon + dLon) + offset * 0.6,
+                    rawGpsEleM: (m.ele ?? 1000) + dEle - Double(step * 8),
                     baroRelEleM: nil,
                     speedMps: 9.0,
                     accuracyM: 5.0,
@@ -187,5 +213,9 @@ final class LocalDemoTeamBackend: ObservableObject, TeamBackend {
     static func generateInviteCode() -> String {
         let chars = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
         return String((0..<6).map { _ in chars.randomElement()! })
+    }
+
+    deinit {
+        simTimer?.invalidate()
     }
 }

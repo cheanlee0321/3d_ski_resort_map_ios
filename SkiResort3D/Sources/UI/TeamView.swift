@@ -8,6 +8,7 @@ struct TeamView: View {
     @State private var showQrShare = false
     @State private var showAddTeamSheet = false
     @State private var pendingQrScanFromSheet = false
+    @State private var qrErrorMessage: String?
 
     var body: some View {
         let s = viewModel.strings
@@ -115,24 +116,69 @@ struct TeamView: View {
                             .font(.caption)
                         }
 
-                        ForEach(backend.members) { member in
+                        if viewModel.isFirebaseTeamConfigured {
+                            if let syncErr = viewModel.firebaseSyncError {
+                                Text(syncErr)
+                                    .font(.caption)
+                                    .foregroundColor(.orange)
+                            }
                             HStack {
                                 Circle()
-                                    .fill(Color(hex: member.color))
+                                    .fill(Color(hex: "#00B4D8"))
                                     .frame(width: 10, height: 10)
-                                Text(member.name)
+                                Text("Me")
                                     .font(.subheadline.weight(.medium))
-                                if member.isLeader {
-                                    Text("★")
-                                        .font(.caption)
-                                        .foregroundColor(.orange)
-                                }
                                 Spacer()
-                                if let myLoc = viewModel.locationManager.userLocation, member.id != "ios-me" {
-                                    let d = GeoUtils.haversineDistanceMeters(lat1: myLoc.lat, lon1: myLoc.lon, lat2: member.lat, lon2: member.lon)
-                                    Text(UnitFormatter.formatDistance(d, units: units))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundColor(.secondary)
+                                Text(viewModel.locationManager.userLocation != nil ? "Live" : "—")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            TimelineView(.periodic(from: .now, by: 15)) { context in
+                                let nowMs = Int64(context.date.timeIntervalSince1970 * 1000)
+                                ForEach(viewModel.remoteFirebasePeers) { peer in
+                                    let hasTimestamp = peer.updatedAtMs > 0
+                                    let ageMs = hasTimestamp ? max(0, nowMs - peer.updatedAtMs) : 0
+                                    let isLive = !hasTimestamp || ageMs < 90_000
+                                    let statusText = !hasTimestamp ? "Live" : (ageMs < 90_000 ? "Live" : "\(max(1, ageMs / 60_000))m")
+                                    HStack {
+                                        Circle()
+                                            .fill(Color(hex: peer.colorHex))
+                                            .frame(width: 10, height: 10)
+                                        Text(peer.displayName)
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Text(statusText)
+                                            .font(.caption)
+                                            .foregroundColor(isLive ? .green : .secondary)
+                                        if let myLoc = viewModel.locationManager.userLocation {
+                                            let d = GeoUtils.haversineDistanceMeters(lat1: myLoc.lat, lon1: myLoc.lon, lat2: peer.lat, lon2: peer.lon)
+                                            Text(UnitFormatter.formatDistance(d, units: units))
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundColor(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            ForEach(backend.members) { member in
+                                HStack {
+                                    Circle()
+                                        .fill(Color(hex: member.color))
+                                        .frame(width: 10, height: 10)
+                                    Text(member.name)
+                                        .font(.subheadline.weight(.medium))
+                                    if member.isLeader {
+                                        Text("★")
+                                            .font(.caption)
+                                            .foregroundColor(.orange)
+                                    }
+                                    Spacer()
+                                    if let myLoc = viewModel.locationManager.userLocation, member.id != "ios-me" {
+                                        let d = GeoUtils.haversineDistanceMeters(lat1: myLoc.lat, lon1: myLoc.lon, lat2: member.lat, lon2: member.lon)
+                                        Text(UnitFormatter.formatDistance(d, units: units))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundColor(.secondary)
+                                    }
                                 }
                             }
                         }
@@ -140,10 +186,23 @@ struct TeamView: View {
                         TextField(s.teamRoomNamePlaceholder, text: $roomNameInput)
                         Button {
                             viewModel.createTeam(name: roomNameInput)
+                            roomNameInput = ""
                         } label: {
                             Label(s.teamCreate, systemImage: "person.badge.plus")
                         }
                         .buttonStyle(.borderedProminent)
+
+                        if let syncErr = viewModel.firebaseSyncError {
+                            Text(syncErr)
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
+
+                        if let qrErr = qrErrorMessage {
+                            Text(qrErr)
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
 
                         HStack(spacing: 8) {
                             TextField(s.teamJoinCodePlaceholder, text: $joinCodeInput)
@@ -151,8 +210,12 @@ struct TeamView: View {
                                 .textInputAutocapitalization(.characters)
                             Button(s.teamJoin) {
                                 viewModel.joinTeam(code: joinCodeInput)
+                                if viewModel.teamBackend.activeRoom != nil {
+                                    joinCodeInput = ""
+                                }
                             }
                             .buttonStyle(.bordered)
+                            .disabled(joinCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             Button {
                                 showQrScanner = true
                             } label: {
@@ -168,7 +231,8 @@ struct TeamView: View {
                     BleSafetyRopeCard(
                         manager: viewModel.bleSafetyRope,
                         units: units,
-                        strings: s
+                        strings: s,
+                        defaultCode: backend.activeRoom?.inviteCode
                     )
                 }
             }
@@ -185,7 +249,10 @@ struct TeamView: View {
             .sheet(isPresented: $showQrScanner) {
                 QrScannerSheet { scanned in
                     if let code = TeamQrHelper.parseJoinCode(from: scanned) {
+                        qrErrorMessage = nil
                         viewModel.joinTeam(code: code)
+                    } else {
+                        qrErrorMessage = "Invalid team invite QR code"
                     }
                 }
             }

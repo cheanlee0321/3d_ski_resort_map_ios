@@ -33,7 +33,10 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
         guard !cleaned.isEmpty else { return }
         self.ropeCode = cleaned
         self.memberSlot = isCaptain ? 0 : Int.random(in: 1...15)
-        self.stateMachine = SafetyRopeStateMachine(expectedTeamHash: SafetyRopePacket.computeTeamHash(ropeCode: cleaned))
+        self.stateMachine = SafetyRopeStateMachine(
+            expectedTeamHash: SafetyRopePacket.computeTeamHash(ropeCode: cleaned),
+            mySlot: self.memberSlot
+        )
         self.peers = []
         self.isActive = true
 
@@ -68,6 +71,8 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
         broadcastTimer = nil
         centralManager?.stopScan()
         peripheralManager?.stopAdvertising()
+        peripheralManager?.removeAllServices()
+        characteristic = nil
         peers = []
         stateMachine = nil
         bluetoothStateText = "stopped"
@@ -101,7 +106,6 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
 
         if let char = characteristic, let pm = peripheralManager, pm.state == .poweredOn {
             let data = buildCurrentPacket().encode()
-            char.value = data
             pm.updateValue(data, for: char, onSubscribedCentrals: nil)
         }
     }

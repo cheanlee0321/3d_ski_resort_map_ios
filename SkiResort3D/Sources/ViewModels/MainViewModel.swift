@@ -61,6 +61,8 @@ final class MainViewModel: ObservableObject {
     @Published var importErrorMessage: String?
     @Published var showReliveMediaPicker = false
     @Published var shareExportItems: [URL]?
+    @Published private(set) var remoteFirebasePeers: [FirebaseLiveLocation] = []
+    @Published private(set) var firebaseSyncError: String?
 
     let settingsStore: SettingsStore
     let packRepository: PackRepository
@@ -78,7 +80,25 @@ final class MainViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var downloadTasks: [String: Task<Void, Never>] = [:]
     private var firebaseSyncTask: Task<Void, Never>?
-    private let myFirebaseUid = "ios-\(UUID().uuidString.prefix(8))"
+    private var resolvedFirebaseTeamIds: [String: String] = [:]
+    private var lastFirebaseConfigKey: String = ""
+    private let myFirebaseUid: String = {
+        let key = "skiresort3d.ios.teamUid.v1"
+        if let existing = UserDefaults.standard.string(forKey: key), !existing.isEmpty {
+            return existing
+        }
+        let generated = "ios-\(UUID().uuidString.prefix(8))"
+        UserDefaults.standard.set(generated, forKey: key)
+        return generated
+    }()
+
+    private func activeFirebaseUid(authToken: String) -> String {
+        FirebaseRestTeamClient.extractUidFromJwt(authToken) ?? myFirebaseUid
+    }
+
+    var isFirebaseTeamConfigured: Bool {
+        !settingsStore.settings.firebaseDatabaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var strings: AppStrings {
         settingsStore.strings
@@ -104,8 +124,32 @@ final class MainViewModel: ObservableObject {
 
         recomputeUpdatablePacks()
 
+        let initSettings = self.settingsStore.settings
+        self.lastFirebaseConfigKey = "\(initSettings.firebaseDatabaseURL.trimmingCharacters(in: .whitespacesAndNewlines))|\(initSettings.firebaseAuthToken.trimmingCharacters(in: .whitespacesAndNewlines))"
+
         self.settingsStore.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+
+        self.settingsStore.$settings
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] next in
+                guard let self else { return }
+                let trimmedURL = next.firebaseDatabaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedToken = next.firebaseAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                let configKey = "\(trimmedURL)|\(trimmedToken)"
+                guard configKey != self.lastFirebaseConfigKey else { return }
+                self.lastFirebaseConfigKey = configKey
+                self.firebaseSyncTask?.cancel()
+                self.firebaseSyncTask = nil
+                self.resolvedFirebaseTeamIds.removeAll()
+                self.remoteFirebasePeers = []
+                self.firebaseSyncError = nil
+                if !trimmedURL.isEmpty, let roomCode = self.teamBackend.activeRoom?.inviteCode {
+                    self.startFirebaseSyncIfConfigured(teamId: roomCode)
+                }
+                self.pushUnifiedTeammates()
+            }
             .store(in: &cancellables)
 
         self.watchSessionManager.$activeSession
@@ -120,7 +164,16 @@ final class MainViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.webViewPool.pushTeammates(self.teamBackend.buildBridgePayloads())
+                self.pushUnifiedTeammates()
+                self.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        self.bleSafetyRope.$peers
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.pushUnifiedTeammates()
                 self.objectWillChange.send()
             }
             .store(in: &cancellables)
@@ -166,12 +219,13 @@ final class MainViewModel: ObservableObject {
     }
 
     func handleIncomingURL(_ url: URL) {
-        guard url.scheme == "skiresort3d" else { return }
-        if url.host == "resort", let resortId = url.pathComponents.dropFirst().first {
+        guard url.scheme?.lowercased() == "skiresort3d",
+              let host = url.host?.lowercased() else { return }
+        if host == "resort", let resortId = url.pathComponents.dropFirst().first {
             openResort(id: resortId, from: "deeplink")
-        } else if url.host == "explore" {
+        } else if host == "explore" {
             selectedTab = .explore
-        } else if url.host == "join", let code = url.pathComponents.dropFirst().first {
+        } else if host == "join", let code = TeamQrHelper.parseJoinCode(from: url.absoluteString) {
             joinTeam(code: code)
             selectedTab = .team
         }
@@ -448,67 +502,130 @@ final class MainViewModel: ObservableObject {
 
     // MARK: - Team
 
-    private func clearFirebaseLocationIfConfigured(for roomCode: String) {
+    private func pushUnifiedTeammates() {
+        var merged: [String: BridgeTeammatePayload] = [:]
+        if isFirebaseTeamConfigured {
+            if teamBackend.activeRoom != nil {
+                for peer in remoteFirebasePeers {
+                    merged[peer.uid] = BridgeTeammatePayload(
+                        id: peer.uid,
+                        name: peer.displayName,
+                        color: peer.colorHex,
+                        lat: peer.lat,
+                        lon: peer.lon,
+                        ele: peer.ele,
+                        heading: peer.headingDeg,
+                        updatedAt: peer.updatedAtMs
+                    )
+                }
+            }
+        } else {
+            for peer in teamBackend.buildBridgePayloads() {
+                merged[peer.id] = peer
+            }
+        }
+
+        for peer in bleSafetyRope.peers where peer.packet.hasGps {
+            let bleId = "ble-slot-\(peer.memberSlot)"
+            if let existing = merged[bleId], existing.updatedAt >= peer.lastSeenMs {
+                continue
+            }
+            merged[bleId] = BridgeTeammatePayload(
+                id: bleId,
+                name: "BLE #\(peer.memberSlot)",
+                color: "#0891b2",
+                lat: peer.packet.lat,
+                lon: peer.packet.lon,
+                ele: Double(peer.packet.eleM),
+                heading: nil,
+                updatedAt: peer.lastSeenMs
+            )
+        }
+
+        let list = Array(merged.values).sorted { $0.id < $1.id }
+        webViewPool.pushTeammates(list)
+    }
+
+    private func stopSyncAndClearFirebaseLocation(for roomCode: String) {
+        let prevTask = firebaseSyncTask
+        firebaseSyncTask?.cancel()
+        firebaseSyncTask = nil
         let dbURL = settingsStore.settings.firebaseDatabaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dbURL.isEmpty else { return }
         let token = settingsStore.settings.firebaseAuthToken
-        let uid = myFirebaseUid
+        let uid = activeFirebaseUid(authToken: token)
+        let targetTeamId = resolvedFirebaseTeamIds[roomCode] ?? roomCode
         Task {
-            try? await firebaseTeamClient.deleteMyLocation(baseURL: dbURL, teamId: roomCode, uid: uid, authToken: token)
+            await prevTask?.value
+            try? await firebaseTeamClient.deleteMyLocation(baseURL: dbURL, teamId: targetTeamId, uid: uid, authToken: token)
         }
     }
 
     func createTeam(name: String) {
         if let oldCode = teamBackend.activeRoom?.inviteCode {
-            firebaseSyncTask?.cancel()
-            firebaseSyncTask = nil
-            clearFirebaseLocationIfConfigured(for: oldCode)
+            stopSyncAndClearFirebaseLocation(for: oldCode)
         }
+        remoteFirebasePeers = []
+        firebaseSyncError = nil
         let room = teamBackend.createRoom(name: name, myName: "Me", location: locationManager.userLocation)
-        webViewPool.pushTeammates(teamBackend.buildBridgePayloads())
+        pushUnifiedTeammates()
         startFirebaseSyncIfConfigured(teamId: room.inviteCode)
     }
 
     func joinTeam(code: String) {
-        let normalized = TeamQrHelper.parseJoinCode(from: code)
-            ?? code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !normalized.isEmpty else { return }
-        if let oldCode = teamBackend.activeRoom?.inviteCode, oldCode != normalized {
-            firebaseSyncTask?.cancel()
-            firebaseSyncTask = nil
-            clearFirebaseLocationIfConfigured(for: oldCode)
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized: String
+        if trimmed.lowercased().hasPrefix("team_") && FirebaseRestTeamClient.isSafeId(trimmed) {
+            normalized = trimmed.lowercased()
+        } else if let parsed = TeamQrHelper.parseJoinCode(from: trimmed) {
+            normalized = parsed
+        } else {
+            firebaseSyncError = "Enter a valid 6-character invite code or team ID"
+            return
         }
+        if let oldCode = teamBackend.activeRoom?.inviteCode, oldCode != normalized {
+            stopSyncAndClearFirebaseLocation(for: oldCode)
+        }
+        remoteFirebasePeers = []
+        firebaseSyncError = nil
         let room = teamBackend.joinRoom(code: normalized, myName: "Me", location: locationManager.userLocation)
-        webViewPool.pushTeammates(teamBackend.buildBridgePayloads())
+        pushUnifiedTeammates()
         startFirebaseSyncIfConfigured(teamId: room.inviteCode)
     }
 
     func selectTeam(code: String) {
-        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.lowercased().hasPrefix("team_") && FirebaseRestTeamClient.isSafeId(trimmed)
+            ? trimmed.lowercased()
+            : trimmed.uppercased()
         guard teamBackend.activeRoom?.inviteCode != normalized else { return }
         if let oldCode = teamBackend.activeRoom?.inviteCode {
-            firebaseSyncTask?.cancel()
-            firebaseSyncTask = nil
-            clearFirebaseLocationIfConfigured(for: oldCode)
+            stopSyncAndClearFirebaseLocation(for: oldCode)
         }
+        remoteFirebasePeers = []
+        firebaseSyncError = nil
         guard let room = teamBackend.selectRoom(code: normalized) else { return }
-        webViewPool.pushTeammates(teamBackend.buildBridgePayloads())
+        pushUnifiedTeammates()
         startFirebaseSyncIfConfigured(teamId: room.inviteCode)
     }
 
     func leaveTeam() {
         let oldCode = teamBackend.activeRoom?.inviteCode
-        firebaseSyncTask?.cancel()
-        firebaseSyncTask = nil
+        remoteFirebasePeers = []
+        firebaseSyncError = nil
         if let code = oldCode {
-            clearFirebaseLocationIfConfigured(for: code)
+            stopSyncAndClearFirebaseLocation(for: code)
+            resolvedFirebaseTeamIds.removeValue(forKey: code)
+        } else {
+            firebaseSyncTask?.cancel()
+            firebaseSyncTask = nil
         }
         teamBackend.leaveRoom()
         if let nextRoom = teamBackend.activeRoom {
-            webViewPool.pushTeammates(teamBackend.buildBridgePayloads())
+            pushUnifiedTeammates()
             startFirebaseSyncIfConfigured(teamId: nextRoom.inviteCode)
         } else {
-            webViewPool.pushTeammates([])
+            pushUnifiedTeammates()
         }
     }
 
@@ -517,10 +634,19 @@ final class MainViewModel: ObservableObject {
         let dbURL = settingsStore.settings.firebaseDatabaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dbURL.isEmpty else { return }
         let authToken = settingsStore.settings.firebaseAuthToken
-        let uid = myFirebaseUid
+        let uid = activeFirebaseUid(authToken: authToken)
         firebaseSyncTask = Task { [weak self] in
+            guard let self else { return }
+            let rtdbTeamId: String
+            if let cached = self.resolvedFirebaseTeamIds[teamId] {
+                rtdbTeamId = cached
+            } else {
+                let resolved = await self.firebaseTeamClient.resolveTeamId(baseURL: dbURL, inviteCode: teamId, authToken: authToken)
+                guard !Task.isCancelled else { return }
+                self.resolvedFirebaseTeamIds[teamId] = resolved
+                rtdbTeamId = resolved
+            }
             while !Task.isCancelled {
-                guard let self else { break }
                 if let loc = self.locationManager.userLocation {
                     let payload = FirebaseLiveLocation(
                         uid: uid,
@@ -533,23 +659,24 @@ final class MainViewModel: ObservableObject {
                         speedMps: nil,
                         updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
                     )
-                    try? await self.firebaseTeamClient.putMyLocation(baseURL: dbURL, teamId: teamId, location: payload, authToken: authToken)
-                }
-                if let remote = try? await self.firebaseTeamClient.fetchLocations(baseURL: dbURL, teamId: teamId, authToken: authToken) {
-                    let peers = remote.filter { $0.uid != uid }.map { m in
-                        BridgeTeammatePayload(
-                            id: m.uid,
-                            name: m.displayName,
-                            color: m.colorHex,
-                            lat: m.lat,
-                            lon: m.lon,
-                            ele: m.ele,
-                            heading: m.headingDeg,
-                            updatedAt: m.updatedAtMs
-                        )
+                    do {
+                        try await self.firebaseTeamClient.putMyLocation(baseURL: dbURL, teamId: rtdbTeamId, location: payload, authToken: authToken)
+                    } catch {
+                        if !Task.isCancelled {
+                            self.firebaseSyncError = error.localizedDescription
+                        }
                     }
-                    if !peers.isEmpty {
-                        self.webViewPool.pushTeammates(peers)
+                }
+                do {
+                    let remote = try await self.firebaseTeamClient.fetchLocations(baseURL: dbURL, teamId: rtdbTeamId, authToken: authToken)
+                    if !Task.isCancelled {
+                        self.remoteFirebasePeers = remote.filter { $0.uid != uid }
+                        self.firebaseSyncError = nil
+                        self.pushUnifiedTeammates()
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        self.firebaseSyncError = error.localizedDescription
                     }
                 }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -558,9 +685,16 @@ final class MainViewModel: ObservableObject {
     }
 
     func launchTeamMultiReplay() {
-        guard let payload = teamBackend.buildDemoMultiReplay() else { return }
-        let targetResort = activeResortSession?.resort.id ?? nearestResort()?.resort.id ?? catalog.resorts.first?.id
-        if let rid = targetResort {
+        let nearestOffline = nearestResort()?.resort.id.flatMap { packRepository.isPackAvailableOffline(resortId: $0) ? $0 : nil }
+        let firstOffline = catalog.resorts.first(where: { packRepository.isPackAvailableOffline(resortId: $0.id) })?.id
+        let targetResortId = activeResortSession?.resort.id ?? nearestOffline ?? firstOffline ?? catalog.resorts.first?.id
+        let targetResort = targetResortId.flatMap { rid in catalog.resorts.first(where: { $0.id == rid }) }
+        guard let payload = teamBackend.buildDemoMultiReplay(
+            anchorLat: targetResort?.lat,
+            anchorLon: targetResort?.lon,
+            anchorEle: targetResort?.midEle
+        ) else { return }
+        if let rid = targetResortId {
             openResort(id: rid, from: "multi-replay", multiReplay: payload)
         }
     }

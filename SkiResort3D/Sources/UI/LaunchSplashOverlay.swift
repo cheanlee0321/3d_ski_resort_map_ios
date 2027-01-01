@@ -17,7 +17,8 @@ struct LaunchSplashOverlay: View {
             Image("BrandLogo")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 180)
+                .frame(maxWidth: 360)
+                .padding(.horizontal, 16)
                 .opacity(logoOpacity)
         }
         .allowsHitTesting(true)

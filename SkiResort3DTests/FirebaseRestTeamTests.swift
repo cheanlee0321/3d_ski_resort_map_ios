@@ -63,4 +63,40 @@ final class FirebaseRestTeamTests: XCTestCase {
             XCTAssertNotNil(obj?[key], "Missing Android RTDB field '\(key)'")
         }
     }
+
+    func testExtractUidFromJwtAndInferProjectId() async {
+        // {"user_id":"firebase_uid_42"} base64url encoded
+        let header = Data("{\"alg\":\"RS256\"}".utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let payload = Data("{\"user_id\":\"firebase_uid_42\"}".utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let fakeJwt = "\(header).\(payload).sig"
+        XCTAssertEqual(FirebaseRestTeamClient.extractUidFromJwt(fakeJwt), "firebase_uid_42")
+        XCTAssertNil(FirebaseRestTeamClient.extractUidFromJwt("not-a-jwt"))
+
+        XCTAssertEqual(
+            FirebaseRestTeamClient.inferProjectId(from: "https://my-ski-app-default-rtdb.firebaseio.com"),
+            "my-ski-app"
+        )
+        XCTAssertEqual(
+            FirebaseRestTeamClient.inferProjectId(from: "https://my-ski-app-default-rtdb.asia-southeast1.firebasedatabase.app"),
+            "my-ski-app"
+        )
+        XCTAssertEqual(
+            FirebaseRestTeamClient.inferProjectId(from: "https://my-ski-app.firebaseio.com/"),
+            "my-ski-app"
+        )
+
+        let client = FirebaseRestTeamClient()
+        let directTeamId = await client.resolveTeamId(
+            baseURL: "https://my-ski-app.firebaseio.com",
+            inviteCode: "TEAM_abc123",
+            authToken: nil
+        )
+        XCTAssertEqual(directTeamId, "team_abc123")
+    }
 }

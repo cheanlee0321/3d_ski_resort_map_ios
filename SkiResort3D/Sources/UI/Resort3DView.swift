@@ -198,5 +198,11 @@ struct Resort3DView: View {
                 }
             }
         }
+        .onDisappear {
+            if session.replayTrack != nil || session.multiReplay != nil {
+                viewModel.webViewPool.pushReplay(nil)
+                viewModel.webViewPool.pushMultiReplay(nil)
+            }
+        }
     }
 }

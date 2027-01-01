@@ -21,17 +21,20 @@ struct SafetyRopePeer: Identifiable, Equatable {
 final class SafetyRopeStateMachine {
     private(set) var peers: [Int: SafetyRopePeer] = [:]
     let expectedTeamHash: UInt32
+    let mySlot: Int?
     let cautionDistanceM: Double
     let farDistanceM: Double
     let lostTimeoutMs: Int64
 
     init(
         expectedTeamHash: UInt32,
+        mySlot: Int? = nil,
         cautionDistanceM: Double = 80.0,
         farDistanceM: Double = 200.0,
         lostTimeoutMs: Int64 = 45_000
     ) {
         self.expectedTeamHash = expectedTeamHash
+        self.mySlot = mySlot
         self.cautionDistanceM = cautionDistanceM
         self.farDistanceM = farDistanceM
         self.lostTimeoutMs = lostTimeoutMs
@@ -45,6 +48,7 @@ final class SafetyRopeStateMachine {
         myLocation: BridgeLocationPayload?
     ) -> Bool {
         guard packet.teamHash == expectedTeamHash else { return false }
+        if let mySlot, packet.memberSlot == mySlot { return false }
         if let existing = peers[packet.memberSlot], existing.lastSeq == packet.seq && (nowMs - existing.lastSeenMs) < 10_000 {
             return false
         }

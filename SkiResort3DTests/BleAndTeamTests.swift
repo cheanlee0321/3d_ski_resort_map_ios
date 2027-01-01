@@ -50,6 +50,11 @@ final class BleAndTeamTests: XCTestCase {
         XCTAssertTrue(sm.ingest(packet: pkt, rssi: -65, nowMs: 1000, myLocation: myLoc))
         XCTAssertFalse(sm.ingest(packet: pkt, rssi: -65, nowMs: 2000, myLocation: myLoc))
         XCTAssertEqual(sm.sortedPeers().first?.proximity, .near)
+
+        // Own slot packets (e.g., relayed back) must be ignored
+        let smSelf = SafetyRopeStateMachine(expectedTeamHash: hash, mySlot: 1)
+        XCTAssertFalse(smSelf.ingest(packet: pkt, rssi: -55, nowMs: 3000, myLocation: myLoc))
+        XCTAssertTrue(smSelf.sortedPeers().isEmpty)
     }
 
     func testTeamTrackMergerBuildsMultiReplayPayload() {
@@ -64,14 +69,20 @@ final class BleAndTeamTests: XCTestCase {
 
     func testTeamQrParseJoinCode() {
         XCTAssertEqual(TeamQrHelper.parseJoinCode(from: "skiresort3d://join/ab12cd"), "AB12CD")
+        XCTAssertEqual(TeamQrHelper.parseJoinCode(from: "SKIRESORT3D://JOIN/ab12cd"), "AB12CD")
         XCTAssertEqual(TeamQrHelper.parseJoinCode(from: "xy78zw"), "XY78ZW")
+        XCTAssertEqual(TeamQrHelper.parseJoinCode(from: "  ab-34 cd  "), "AB34CD")
+        XCTAssertEqual(TeamQrHelper.parseJoinCode(from: "https://example.com/join/xyz789?foo=1"), "XYZ789")
         XCTAssertNil(TeamQrHelper.parseJoinCode(from: "https://example.com"))
+        XCTAssertNil(TeamQrHelper.parseJoinCode(from: "https://example.com/join/toolong123"))
     }
 
     @MainActor
     func testLocalDemoTeamBackendMultiRoomSwitchAndLeave() {
         let backend = LocalDemoTeamBackend()
-        let roomA = backend.createRoom(name: "Alpha", myName: "Me", location: nil)
+        let roomA = backend.createRoom(name: "   ", myName: "   ", location: nil)
+        XCTAssertEqual(roomA.name, "Ski Squad")
+        XCTAssertEqual(backend.members.first(where: { $0.id == "ios-me" })?.name, "Me")
         let roomB = backend.joinRoom(code: "DEMO26", myName: "Me", location: nil)
 
         XCTAssertEqual(backend.joinedRooms.count, 2)
@@ -105,5 +116,13 @@ final class BleAndTeamTests: XCTestCase {
         XCTAssertTrue(backend.joinedRooms.isEmpty)
         XCTAssertNil(backend.activeRoom)
         XCTAssertTrue(backend.members.isEmpty)
+
+        // Demo multi-replay anchors far-away members to the requested resort
+        _ = backend.createRoom(name: "Hakuba Crew", myName: "Me", location: nil)
+        let anchored = backend.buildDemoMultiReplay(anchorLat: 36.702, anchorLon: 137.832, anchorEle: 1400)
+        XCTAssertNotNil(anchored)
+        let firstPt = anchored?.participants.first?.points.first
+        XCTAssertEqual(firstPt?[1] ?? 0, 36.702, accuracy: 0.01)
+        XCTAssertEqual(firstPt?[2] ?? 0, 137.832, accuracy: 0.01)
     }
 }

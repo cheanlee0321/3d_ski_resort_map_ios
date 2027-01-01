@@ -4,6 +4,7 @@ struct BleSafetyRopeCard: View {
     @ObservedObject var manager: BleSafetyRopeManager
     let units: UnitSystem
     let strings: AppStrings
+    var defaultCode: String? = nil
     @State private var codeInput = "SNOW01"
 
     var body: some View {
@@ -83,5 +84,15 @@ struct BleSafetyRopeCard: View {
             }
         }
         .padding(.vertical, 4)
+        .onAppear {
+            if !manager.isActive, let code = defaultCode, !code.isEmpty {
+                codeInput = code
+            }
+        }
+        .onChange(of: defaultCode) { newCode in
+            if !manager.isActive, let code = newCode, !code.isEmpty {
+                codeInput = code
+            }
+        }
     }
 }

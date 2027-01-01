@@ -12,13 +12,22 @@ enum TeamQrHelper {
 
     static func parseJoinCode(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: trimmed), url.scheme == "skiresort3d", url.host == "join" {
-            let code = url.pathComponents.dropFirst().first ?? ""
-            return code.isEmpty ? nil : code.uppercased()
+        if let url = URL(string: trimmed),
+           url.scheme?.lowercased() == "skiresort3d",
+           url.host?.lowercased() == "join" {
+            let code = (url.pathComponents.dropFirst().first ?? "")
+                .filter { $0.isLetter || $0.isNumber }
+                .uppercased()
+            return code.count == 6 ? code : nil
         }
-        let upper = trimmed.uppercased()
-        if upper.count == 6, upper.allSatisfy({ $0.isLetter || $0.isNumber }) {
-            return upper
+        if let regex = try? NSRegularExpression(pattern: "/join/([A-Za-z0-9]{6})(?:$|[^A-Za-z0-9])", options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: trimmed, options: [], range: NSRange(location: 0, length: trimmed.utf16.count)),
+           let range = Range(match.range(at: 1), in: trimmed) {
+            return String(trimmed[range]).uppercased()
+        }
+        let cleaned = trimmed.filter { $0.isLetter || $0.isNumber }.uppercased()
+        if cleaned.count == 6 {
+            return cleaned
         }
         return nil
     }
