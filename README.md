@@ -13,6 +13,20 @@ Native **Swift + SwiftUI** iOS companion app (`app.skiresort3d.ios`) for **3D Sk
 
 ---
 
+## Download IPA
+
+<div align="center">
+  <img src="docs/qr/ios-ipa-qr.png" alt="iOS IPA Download QR Code" width="180" />
+  <p>
+    <a href="https://github.com/cheanlee0321/3d_ski_resort_map_ios-releases/releases/latest/download/SkiResort3D-unsigned.ipa"><strong>Download latest <code>SkiResort3D-unsigned.ipa</code></strong></a>
+    ·
+    <a href="https://github.com/cheanlee0321/3d_ski_resort_map_ios-releases/releases/latest">GitHub Releases</a>
+  </p>
+  <p><sub>iOS 16+ · Lightweight unsigned IPA for sideloading via <strong>AltStore</strong>, <strong>SideStore</strong>, or <strong>Sideloadly</strong> — download only the offline 3D resort packs you need (~7–10 MB each) inside the app.</sub></p>
+</div>
+
+---
+
 ## Key Features
 
 - **4 Bottom Tabs**:
