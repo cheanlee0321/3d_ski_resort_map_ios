@@ -1,0 +1,78 @@
+name: SkiResort3D
+options:
+  bundleIdPrefix: app.skiresort3d
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: zh-Hant
+  xcodeVersion: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.0.6"
+    CURRENT_PROJECT_VERSION: 8
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+    ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+
+targets:
+  SkiResort3D:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: SkiResort3D/Sources
+      - path: SkiResort3D/Resources/Assets.xcassets
+      - path: SkiResort3D/Resources/WebAssets
+        type: folder
+        buildPhase: resources
+        optional: true
+      - path: SkiResort3D/Resources/Catalog/ios_resorts_catalog.json
+        buildPhase: resources
+        optional: true
+    info:
+      path: SkiResort3D/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.skiresort3d.ios
+        PRODUCT_NAME: SkiResort3D
+        INFOPLIST_FILE: SkiResort3D/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        SUPPORTS_MACCATALYST: NO
+        SWIFT_STRICT_CONCURRENCY: minimal
+    dependencies:
+      - sdk: WebKit.framework
+      - sdk: CoreLocation.framework
+      - sdk: CoreMotion.framework
+      - sdk: CryptoKit.framework
+      - sdk: libcompression.tbd
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: SafariServices.framework
+      - sdk: libsqlite3.tbd
+      - sdk: AVFoundation.framework
+      - sdk: CoreBluetooth.framework
+      - sdk: CoreImage.framework
+      - sdk: UserNotifications.framework
+      - sdk: PhotosUI.framework
+      - sdk: Charts.framework
+    scheme:
+      testTargets:
+        - SkiResort3DTests
+
+  SkiResort3DTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: SkiResort3DTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.skiresort3d.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SkiResort3D.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SkiResort3D"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: SkiResort3D

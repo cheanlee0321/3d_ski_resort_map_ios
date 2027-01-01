@@ -1,0 +1,144 @@
+name: Build and Release iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        default: ""
+      build_number:
+        description: "CURRENT_PROJECT_VERSION (integer)"
+        required: false
+        default: ""
+      release_notes:
+        description: "Custom release notes"
+        required: false
+        default: ""
+      signing_mode:
+        description: "Signing mode: unsigned, adhoc, or testflight"
+        required: false
+        default: "unsigned"
+        type: choice
+        options:
+          - unsigned
+          - adhoc
+          - testflight
+      publish_release:
+        description: "Publish to cheanlee0321/3d_ski_resort_map_ios-releases"
+        required: false
+        default: true
+        type: boolean
+      run_tests:
+        description: "Run XCTest suite on simulator"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout iOS repository
+        uses: actions/checkout@v4
+        with:
+          path: 3d_ski_resort_map_ios
+
+      - name: Build & sync web assets if missing
+        working-directory: 3d_ski_resort_map_ios
+        env:
+          WEB_REPO_TOKEN: ${{ secrets.WEB_REPO_TOKEN }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: |
+          if [[ ! -f "SkiResort3D/Resources/WebAssets/index.html" ]]; then
+            if [[ -n "$WEB_REPO_TOKEN" ]]; then
+              echo "WebAssets not present in repo; checking out 3d_ski_resort_map_web..."
+              git clone "https://x-access-token:${WEB_REPO_TOKEN}@github.com/cheanlee0321/3d_ski_resort_map_web.git" ../3d_ski_resort_map_web
+              (cd ../3d_ski_resort_map_web && npm ci && npm run build)
+              python3 scripts/sync_web_assets.py --mode thin --web-root ../3d_ski_resort_map_web
+            elif [[ "$PUBLISH_RELEASE" == "true" ]]; then
+              echo "ERROR: WEB_REPO_TOKEN secret is required to clone private 3d_ski_resort_map_web and bundle WebAssets for a release build." >&2
+              exit 1
+            else
+              echo "NOTICE: WEB_REPO_TOKEN is not configured; creating placeholder WebAssets/Catalog for compile-and-test verification run."
+              mkdir -p SkiResort3D/Resources/WebAssets SkiResort3D/Resources/Catalog
+              printf '<!doctype html><html><body>CI Placeholder</body></html>\n' > SkiResort3D/Resources/WebAssets/index.html
+              printf '{"schemaVersion":1,"packBundleMode":"thin","totalResorts":0,"bundledPacks":0,"prefectures":[],"resorts":[]}\n' > SkiResort3D/Resources/Catalog/ios_resorts_catalog.json
+            fi
+          fi
+
+      - name: Apply version overrides
+        working-directory: 3d_ski_resort_map_ios
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_BUILD: ${{ inputs.build_number }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          p = pathlib.Path("project.yml")
+          text = p.read_text(encoding="utf-8")
+          tag = os.environ.get("INPUT_TAG", "").strip()
+          build = os.environ.get("INPUT_BUILD", "").strip()
+          if tag:
+              ver = tag.lstrip("v")
+              text = re.sub(r'(MARKETING_VERSION:\s*)"[^"]+"', rf'\g<1>"{ver}"', text, count=1)
+          if build:
+              text = re.sub(r'(CURRENT_PROJECT_VERSION:\s*)\d+', rf'\g<1>{build}', text, count=1)
+          p.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build IPA
+        working-directory: 3d_ski_resort_map_ios
+        run: |
+          chmod +x scripts/build_ios.sh
+          ARGS=(--signing-mode "${{ inputs.signing_mode }}")
+          if [[ "${{ inputs.run_tests }}" == "true" ]]; then
+            ARGS+=(--test)
+          fi
+          if [[ -n "${{ inputs.tag }}" ]]; then
+            ARGS+=(--tag "${{ inputs.tag }}")
+          fi
+          if [[ -n "${{ inputs.release_notes }}" ]]; then
+            ARGS+=(--release-notes "${{ inputs.release_notes }}")
+          fi
+          ./scripts/build_ios.sh "${ARGS[@]}"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkiResort3D-iOS-${{ inputs.signing_mode }}
+          path: |
+            3d_ski_resort_map_ios/build/SkiResort3D-*.ipa
+            3d_ski_resort_map_ios/build/ios_version.json
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        working-directory: 3d_ski_resort_map_ios
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          RELEASE_REPO: cheanlee0321/3d_ski_resort_map_ios-releases
+          SIGNING_MODE: ${{ inputs.signing_mode }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "ERROR: RELEASE_REPO_TOKEN secret is required to publish releases." >&2
+            exit 1
+          fi
+          TAG="$(python3 -c 'import json; print(json.load(open("build/ios_version.json"))["tag"])')"
+          VER="$(python3 -c 'import json; print(json.load(open("build/ios_version.json"))["versionName"])')"
+          BUILD_NUM="$(python3 -c 'import json; print(json.load(open("build/ios_version.json"))["buildNumber"])')"
+          SHA256="$(python3 -c 'import json; print(json.load(open("build/ios_version.json"))["sha256"])')"
+          SIZE_MB="$(python3 -c 'import json; s=json.load(open("build/ios_version.json"))["sizeBytes"]; print("{:.2f}".format(s/(1024*1024)))')"
+          IPA_FILE="build/SkiResort3D-${SIGNING_MODE}.ipa"
+          NOTES="Automated iOS ${SIGNING_MODE} release.\n\n- Tag: \`${TAG}\`\n- versionName: \`${VER}\`\n- buildNumber: \`${BUILD_NUM}\`\n- Size: \`${SIZE_MB} MB\`\n- SHA-256: \`${SHA256}\`"
+          if [[ -n "$CUSTOM_NOTES" ]]; then
+            NOTES="${NOTES}\n\n### Release Notes\n${CUSTOM_NOTES}"
+          fi
+          gh release create "$TAG" "$IPA_FILE" build/ios_version.json \
+            --repo "$RELEASE_REPO" \
+            --title "SkiResort3D iOS ${TAG} (${SIGNING_MODE})" \
+            --notes "$(printf '%b' "$NOTES")" \
+            --latest

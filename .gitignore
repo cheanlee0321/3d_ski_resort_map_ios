@@ -1,0 +1,28 @@
+# Xcode / XcodeGen generated project
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+xcuserdata/
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcarchive
+*.p12
+*.mobileprovision
+
+# Build outputs
+build/
+.build/
+
+# Synced web assets and generated catalog (populated by scripts/sync_web_assets.py)
+SkiResort3D/Resources/WebAssets/
+SkiResort3D/Resources/Catalog/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
