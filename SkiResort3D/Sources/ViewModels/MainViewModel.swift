@@ -685,7 +685,9 @@ final class MainViewModel: ObservableObject {
     }
 
     func launchTeamMultiReplay() {
-        let nearestOffline = nearestResort()?.resort.id.flatMap { packRepository.isPackAvailableOffline(resortId: $0) ? $0 : nil }
+        let nearestOffline = nearestResort().flatMap { candidate in
+            packRepository.isPackAvailableOffline(resortId: candidate.resort.id) ? candidate.resort.id : nil
+        }
         let firstOffline = catalog.resorts.first(where: { packRepository.isPackAvailableOffline(resortId: $0.id) })?.id
         let targetResortId = activeResortSession?.resort.id ?? nearestOffline ?? firstOffline ?? catalog.resorts.first?.id
         let targetResort = targetResortId.flatMap { rid in catalog.resorts.first(where: { $0.id == rid }) }
