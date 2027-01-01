@@ -24,6 +24,38 @@ struct AppSettings: Codable, Equatable {
     var skippedUpdateBuildNumber: Int = 0
     var firebaseDatabaseURL: String = ""
     var firebaseAuthToken: String = ""
+
+    init(
+        language: AppLanguage = .system,
+        unitSystem: UnitSystem = .metric,
+        defaultActivityType: RecordingActivityType = .ski,
+        powerMode: RecordingPowerMode = .standard,
+        lastUpdateCheckAtMs: Int64 = 0,
+        skippedUpdateBuildNumber: Int = 0,
+        firebaseDatabaseURL: String = "",
+        firebaseAuthToken: String = ""
+    ) {
+        self.language = language
+        self.unitSystem = unitSystem
+        self.defaultActivityType = defaultActivityType
+        self.powerMode = powerMode
+        self.lastUpdateCheckAtMs = lastUpdateCheckAtMs
+        self.skippedUpdateBuildNumber = skippedUpdateBuildNumber
+        self.firebaseDatabaseURL = firebaseDatabaseURL
+        self.firebaseAuthToken = firebaseAuthToken
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
+        self.unitSystem = try c.decodeIfPresent(UnitSystem.self, forKey: .unitSystem) ?? .metric
+        self.defaultActivityType = try c.decodeIfPresent(RecordingActivityType.self, forKey: .defaultActivityType) ?? .ski
+        self.powerMode = try c.decodeIfPresent(RecordingPowerMode.self, forKey: .powerMode) ?? .standard
+        self.lastUpdateCheckAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastUpdateCheckAtMs) ?? 0
+        self.skippedUpdateBuildNumber = try c.decodeIfPresent(Int.self, forKey: .skippedUpdateBuildNumber) ?? 0
+        self.firebaseDatabaseURL = try c.decodeIfPresent(String.self, forKey: .firebaseDatabaseURL) ?? ""
+        self.firebaseAuthToken = try c.decodeIfPresent(String.self, forKey: .firebaseAuthToken) ?? ""
+    }
 }
 
 @MainActor

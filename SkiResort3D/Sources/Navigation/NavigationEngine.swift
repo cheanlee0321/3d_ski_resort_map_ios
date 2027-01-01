@@ -89,7 +89,7 @@ enum NavigationEngine {
             dist3d += hypot(h, dEle)
             if dEle > 0 { ascent += dEle } else { descent += -dEle }
         }
-        let drop = max(abs(waypoints[0].ele - waypoints[waypoints.count - 1].ele), descent)
+        let drop = max(0.0, waypoints[0].ele - waypoints[waypoints.count - 1].ele, descent)
         let eta = estimateRemainingSeconds(
             remainingDistM: dist3d,
             remainingAscentM: ascent,

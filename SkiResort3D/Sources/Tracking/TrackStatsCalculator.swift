@@ -238,7 +238,7 @@ enum TrackStatsCalculator {
         for i in 0..<points.count {
             rawKinds[i] = windowHSpeed[i] >= 0.35 ? "moving" : "rest"
         }
-        let segments = buildSegments(
+        let (segments, segActiveSec) = buildSegments(
             trackId: track.id,
             points: points,
             filteredEles: filteredEles,
@@ -249,9 +249,12 @@ enum TrackStatsCalculator {
             minDurationSec: minHikeSegSec
         )
 
-        let movingSec = segments.filter { $0.kind == "moving" }
-            .reduce(Int64(0)) { $0 + max(0, ($1.endTimeMs - $1.startTimeMs) / 1000) }
-        let avgSpeedKmh = movingSec > 0 ? (totalDistM / Double(movingSec)) * 3.6 : 0
+        var movingSecDouble = 0.0
+        for (idx, seg) in segments.enumerated() where seg.kind == "moving" {
+            movingSecDouble += segActiveSec[idx]
+        }
+        let movingSec = Int64(movingSecDouble.rounded())
+        let avgSpeedKmh = movingSecDouble > 0 ? (totalDistM / movingSecDouble) * 3.6 : 0
 
         var updated = track
         updated.pointCount = points.count
@@ -299,7 +302,7 @@ enum TrackStatsCalculator {
             }
         }
 
-        let segments = buildSegments(
+        let (segments, segActiveSec) = buildSegments(
             trackId: track.id,
             points: points,
             filteredEles: filteredEles,
@@ -315,32 +318,33 @@ enum TrackStatsCalculator {
         var runCount = 0
         var liftAscent = 0.0
         var walkAscent = 0.0
-        var movingSec: Int64 = 0
+        var movingSecDouble = 0.0
+        var validRunDurSec = 0.0
 
-        for seg in segments {
-            let dur = max(0, (seg.endTimeMs - seg.startTimeMs) / 1000)
+        for (idx, seg) in segments.enumerated() {
+            let dur = segActiveSec[idx]
             switch seg.kind {
             case "run":
                 if -seg.eleDeltaM >= minValidRunDropM && seg.distanceM >= minValidRunDistM {
                     runCount += 1
                     skiDescentDist += seg.distanceM
                     skiDrop += -seg.eleDeltaM
+                    validRunDurSec += dur
                 }
-                movingSec += dur
+                movingSecDouble += dur
             case "lift":
                 if seg.eleDeltaM > 0 { liftAscent += seg.eleDeltaM }
-                movingSec += dur
+                movingSecDouble += dur
             case "walk":
                 if seg.eleDeltaM > 0 { walkAscent += seg.eleDeltaM }
-                movingSec += dur
+                movingSecDouble += dur
             default:
                 break
             }
         }
 
-        let runDurSec = segments.filter { $0.kind == "run" }
-            .reduce(Int64(0)) { $0 + max(0, ($1.endTimeMs - $1.startTimeMs) / 1000) }
-        let avgSpeedKmh = runDurSec > 0 ? (skiDescentDist / Double(runDurSec)) * 3.6 : 0
+        let movingSec = Int64(movingSecDouble.rounded())
+        let avgSpeedKmh = validRunDurSec > 0 ? (skiDescentDist / validRunDurSec) * 3.6 : 0
 
         var updated = track
         updated.pointCount = points.count
@@ -369,14 +373,20 @@ enum TrackStatsCalculator {
         stepDtSec: [Double],
         instantSpeedMps: [Double],
         minDurationSec: Double
-    ) -> [TrackSegment] {
-        guard !points.isEmpty else { return [] }
+    ) -> ([TrackSegment], [Double]) {
+        guard !points.isEmpty else { return ([], []) }
+
+        func isBreakAt(_ i: Int) -> Bool {
+            guard i > 0 else { return false }
+            return points[i].isPauseResumeBreak || (points[i].timestampMs - points[i - 1].timestampMs) > gapResetMs
+        }
+
         var rawRanges: [(kind: String, start: Int, end: Int)] = []
         var segStart = 0
         var currentKind = kinds[0]
 
         for i in 1..<points.count {
-            if kinds[i] != currentKind {
+            if kinds[i] != currentKind || isBreakAt(i) {
                 rawRanges.append((currentKind, segStart, i - 1))
                 segStart = i
                 currentKind = kinds[i]
@@ -384,28 +394,33 @@ enum TrackStatsCalculator {
         }
         rawRanges.append((currentKind, segStart, points.count - 1))
 
-        // Absorb very short flicker segments into previous range
+        // Absorb very short flicker segments into previous range (never across pause/gap breaks)
         var merged: [(kind: String, start: Int, end: Int)] = []
         for range in rawRanges {
             let dur = Double(points[range.end].timestampMs - points[range.start].timestampMs) / 1000.0
-            if dur < minDurationSec, let last = merged.last {
+            if dur < minDurationSec, let last = merged.last, !isBreakAt(range.start) {
                 merged[merged.count - 1] = (last.kind, last.start, range.end)
             } else {
                 merged.append(range)
             }
         }
 
-        // Coalesce adjacent ranges with identical kind
+        // Coalesce adjacent ranges with identical kind (never across pause/gap breaks)
         var coalesced: [(kind: String, start: Int, end: Int)] = []
         for range in merged {
-            if let last = coalesced.last, last.kind == range.kind {
+            if let last = coalesced.last, last.kind == range.kind, !isBreakAt(range.start) {
                 coalesced[coalesced.count - 1] = (last.kind, last.start, range.end)
             } else {
                 coalesced.append(range)
             }
         }
 
-        return coalesced.enumerated().map { idx, range in
+        var outSegments: [TrackSegment] = []
+        var outActiveSec: [Double] = []
+        outSegments.reserveCapacity(coalesced.count)
+        outActiveSec.reserveCapacity(coalesced.count)
+
+        for (idx, range) in coalesced.enumerated() {
             var dist = 0.0
             var durSec = 0.0
             var maxSpdMps = 0.0
@@ -421,20 +436,24 @@ enum TrackStatsCalculator {
             let eStart = filteredEles[range.start] ?? 0
             let eEnd = filteredEles[range.end] ?? eStart
             let avgKmh = durSec > 0 ? (dist / durSec) * 3.6 : 0
-            return TrackSegment(
-                id: 0,
-                trackId: trackId,
-                seq: idx,
-                kind: range.kind,
-                startTimeMs: points[range.start].timestampMs,
-                endTimeMs: points[range.end].timestampMs,
-                startSeq: points[range.start].seq,
-                endSeq: points[range.end].seq,
-                distanceM: dist,
-                eleDeltaM: eEnd - eStart,
-                maxSpeedKmh: maxSpdMps * 3.6,
-                avgSpeedKmh: avgKmh
+            outSegments.append(
+                TrackSegment(
+                    id: 0,
+                    trackId: trackId,
+                    seq: idx,
+                    kind: range.kind,
+                    startTimeMs: points[range.start].timestampMs,
+                    endTimeMs: points[range.end].timestampMs,
+                    startSeq: points[range.start].seq,
+                    endSeq: points[range.end].seq,
+                    distanceM: dist,
+                    eleDeltaM: eEnd - eStart,
+                    maxSpeedKmh: maxSpdMps * 3.6,
+                    avgSpeedKmh: avgKmh
+                )
             )
+            outActiveSec.append(durSec)
         }
+        return (outSegments, outActiveSec)
     }
 }

@@ -4,7 +4,7 @@ import Combine
 
 /// Manages CoreBluetooth scanning/advertising for the offline BLE Safety Rope (cross-compatible with Android 0x5352 packets).
 @MainActor
-final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralManagerDelegate {
+final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralManagerDelegate, CBPeripheralDelegate {
     static let serviceUUID = CBUUID(string: "53523344-0000-1000-8000-00805F9B34FB")
     static let packetCharacteristicUUID = CBUUID(string: "53523344-0001-1000-8000-00805F9B34FB")
 
@@ -23,6 +23,9 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
     private var seqCounter = 0
     private var memberSlot = 1
     private var latestLocation: BridgeLocationPayload?
+    private var trackedPeripherals: [UUID: CBPeripheral] = [:]
+    private var peripheralRssi: [UUID: Int] = [:]
+    private var lastGattPollAt: [UUID: Date] = [:]
 
     func updateLocation(_ loc: BridgeLocationPayload?) {
         latestLocation = loc
@@ -70,6 +73,12 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
         broadcastTimer?.invalidate()
         broadcastTimer = nil
         centralManager?.stopScan()
+        for p in trackedPeripherals.values {
+            centralManager?.cancelPeripheralConnection(p)
+        }
+        trackedPeripherals.removeAll()
+        peripheralRssi.removeAll()
+        lastGattPollAt.removeAll()
         peripheralManager?.stopAdvertising()
         peripheralManager?.removeAllServices()
         characteristic = nil
@@ -120,7 +129,7 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
 
     private func beginAdvertising() {
         guard let pm = peripheralManager else { return }
-        let data = buildCurrentPacket().encode()
+        pm.stopAdvertising()
         let char = CBMutableCharacteristic(
             type: Self.packetCharacteristicUUID,
             properties: [.read, .notify],
@@ -132,11 +141,6 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
         self.characteristic = char
         pm.removeAllServices()
         pm.add(service)
-        pm.startAdvertising([
-            CBAdvertisementDataServiceUUIDsKey: [Self.serviceUUID],
-            CBAdvertisementDataLocalNameKey: "SR3D-\(ropeCode.prefix(4))",
-        ])
-        _ = data
     }
 
     // MARK: - CBCentralManagerDelegate
@@ -164,21 +168,90 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        guard let mfgData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
-              mfgData.count >= SafetyRopePacket.packetSize + 2 else {
+        let rssiVal = RSSI.intValue
+        if let mfgData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+           mfgData.count >= SafetyRopePacket.packetSize + 2 {
+            let mfgId = UInt16(mfgData[0]) | (UInt16(mfgData[1]) << 8)
+            if mfgId == SafetyRopePacket.manufacturerId {
+                let payload = mfgData.subdata(in: 2..<(2 + SafetyRopePacket.packetSize))
+                if let packet = SafetyRopePacket.decode(payload) {
+                    Task { @MainActor in
+                        self.ingestDecoded(packet: packet, rssi: rssiVal)
+                    }
+                    return
+                }
+            }
+        }
+
+        // iOS-to-iOS discovery via GATT service UUID
+        if let serviceUUIDs = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID],
+           serviceUUIDs.contains(Self.serviceUUID) {
+            Task { @MainActor in
+                guard self.isActive, let cm = self.centralManager else { return }
+                let id = peripheral.identifier
+                let now = Date()
+                if let last = self.lastGattPollAt[id], now.timeIntervalSince(last) < 4.0 {
+                    return
+                }
+                self.lastGattPollAt[id] = now
+                self.peripheralRssi[id] = rssiVal
+                self.trackedPeripherals[id] = peripheral
+                peripheral.delegate = self
+                cm.connect(peripheral, options: nil)
+            }
+        }
+    }
+
+    private func ingestDecoded(packet: SafetyRopePacket, rssi: Int) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if stateMachine?.ingest(packet: packet, rssi: rssi, nowMs: nowMs, myLocation: latestLocation) == true {
+            peers = stateMachine?.sortedPeers() ?? []
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        peripheral.discoverServices([Self.serviceUUID])
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        Task { @MainActor in
+            self.trackedPeripherals.removeValue(forKey: peripheral.identifier)
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        Task { @MainActor in
+            self.trackedPeripherals.removeValue(forKey: peripheral.identifier)
+        }
+    }
+
+    // MARK: - CBPeripheralDelegate
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+            Task { @MainActor in self.centralManager?.cancelPeripheralConnection(peripheral) }
             return
         }
-        let mfgId = UInt16(mfgData[0]) | (UInt16(mfgData[1]) << 8)
-        guard mfgId == SafetyRopePacket.manufacturerId else { return }
-        let payload = mfgData.subdata(in: 2..<(2 + SafetyRopePacket.packetSize))
-        guard let packet = SafetyRopePacket.decode(payload) else { return }
-        let rssiVal = RSSI.intValue
+        peripheral.discoverCharacteristics([Self.packetCharacteristicUUID], for: service)
+    }
 
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard error == nil,
+              let ch = service.characteristics?.first(where: { $0.uuid == Self.packetCharacteristicUUID }) else {
+            Task { @MainActor in self.centralManager?.cancelPeripheralConnection(peripheral) }
+            return
+        }
+        peripheral.readValue(for: ch)
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        let data = characteristic.value
+        let id = peripheral.identifier
         Task { @MainActor in
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            if self.stateMachine?.ingest(packet: packet, rssi: rssiVal, nowMs: nowMs, myLocation: self.latestLocation) == true {
-                self.peers = self.stateMachine?.sortedPeers() ?? []
+            if error == nil, let data, let packet = SafetyRopePacket.decode(data) {
+                self.ingestDecoded(packet: packet, rssi: self.peripheralRssi[id] ?? -75)
             }
+            self.centralManager?.cancelPeripheralConnection(peripheral)
         }
     }
 
@@ -193,11 +266,25 @@ final class BleSafetyRopeManager: NSObject, ObservableObject, CBCentralManagerDe
         }
     }
 
+    nonisolated func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
+        Task { @MainActor in
+            guard error == nil, self.isActive, peripheral.state == .poweredOn else { return }
+            peripheral.startAdvertising([
+                CBAdvertisementDataServiceUUIDsKey: [Self.serviceUUID],
+                CBAdvertisementDataLocalNameKey: "SR3D-\(self.ropeCode.prefix(4))",
+            ])
+        }
+    }
+
     nonisolated func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
         Task { @MainActor in
             if let char = self.characteristic, request.characteristic.uuid == char.uuid {
                 let data = self.buildCurrentPacket().encode()
-                request.value = data
+                guard request.offset >= 0, request.offset <= data.count else {
+                    peripheral.respond(to: request, withResult: .invalidOffset)
+                    return
+                }
+                request.value = data.subdata(in: request.offset..<data.count)
                 peripheral.respond(to: request, withResult: .success)
             } else {
                 peripheral.respond(to: request, withResult: .attributeNotFound)

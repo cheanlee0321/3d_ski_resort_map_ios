@@ -40,15 +40,16 @@ final class LocalDemoTeamBackend: ObservableObject, TeamBackend {
         return room
     }
 
-    func joinRoom(code: String, myName: String, location: BridgeLocationPayload?) -> TeamRoom {
-        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized: String
-        if trimmedCode.lowercased().hasPrefix("team_") && FirebaseRestTeamClient.isSafeId(trimmedCode) {
-            normalized = trimmedCode.lowercased()
-        } else {
-            normalized = TeamQrHelper.parseJoinCode(from: trimmedCode)
-                ?? trimmedCode.uppercased()
+    private func normalizeRoomCode(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("team_") && FirebaseRestTeamClient.isSafeId(trimmed) {
+            return trimmed.lowercased()
         }
+        return TeamQrHelper.parseJoinCode(from: trimmed) ?? trimmed.uppercased()
+    }
+
+    func joinRoom(code: String, myName: String, location: BridgeLocationPayload?) -> TeamRoom {
+        let normalized = normalizeRoomCode(code)
         let trimmedMyName = myName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let existing = joinedRooms.first(where: { $0.inviteCode == normalized }) {
             return selectRoom(code: existing.inviteCode) ?? existing
@@ -62,7 +63,7 @@ final class LocalDemoTeamBackend: ObservableObject, TeamBackend {
 
     @discardableResult
     func selectRoom(code: String) -> TeamRoom? {
-        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let normalized = normalizeRoomCode(code)
         guard let target = joinedRooms.first(where: { $0.inviteCode == normalized }) else {
             return nil
         }

@@ -112,7 +112,7 @@ enum TrackFileImporter {
         let semicirclesToDeg = 180.0 / 2_147_483_648.0
 
         struct FieldDef { let num: UInt8; let size: Int; let type: UInt8 }
-        struct MesgDef { let globalNum: UInt16; let bigEndian: Bool; let fields: [FieldDef] }
+        struct MesgDef { let globalNum: UInt16; let bigEndian: Bool; let fields: [FieldDef]; let devDataSize: Int }
 
         var defs: [UInt8: MesgDef] = [:]
         var points: [TrackPoint] = []
@@ -126,7 +126,7 @@ enum TrackFileImporter {
                 // Compressed timestamp header (skip gracefully if undefined)
                 let localNum = (recordHeader >> 5) & 0x03
                 guard let def = defs[localNum] else { break }
-                let totalBytes = def.fields.reduce(0) { $0 + $1.size }
+                let totalBytes = def.fields.reduce(0) { $0 + $1.size } + def.devDataSize
                 cursor += totalBytes
                 continue
             }
@@ -147,11 +147,17 @@ enum TrackFileImporter {
                     fields.append(FieldDef(num: data[cursor], size: Int(data[cursor + 1]), type: data[cursor + 2]))
                     cursor += 3
                 }
+                var devDataSize = 0
                 if hasDevData, cursor < end {
                     let numDev = Int(data[cursor])
-                    cursor += 1 + numDev * 3
+                    cursor += 1
+                    for _ in 0..<numDev {
+                        guard cursor + 3 <= end else { break }
+                        devDataSize += Int(data[cursor + 1])
+                        cursor += 3
+                    }
                 }
-                defs[localNum] = MesgDef(globalNum: globalNum, bigEndian: bigEndian, fields: fields)
+                defs[localNum] = MesgDef(globalNum: globalNum, bigEndian: bigEndian, fields: fields, devDataSize: devDataSize)
             } else {
                 guard let def = defs[localNum] else { break }
                 var lat: Double?
@@ -180,6 +186,9 @@ enum TrackFileImporter {
                         }
                     }
                     cursor += field.size
+                }
+                if def.devDataSize > 0 {
+                    cursor = min(end, cursor + def.devDataSize)
                 }
                 if let lat, let lon, lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 {
                     let t = tsMs ?? (lastTsMs + 1000)
@@ -227,8 +236,14 @@ enum TrackFileImporter {
 
 private final class SimpleGpxParser: NSObject, XMLParserDelegate {
     let trackId: String
-    var points: [TrackPoint] = []
+    private var trkPoints: [TrackPoint] = []
+    private var rtePoints: [TrackPoint] = []
+    var points: [TrackPoint] {
+        trkPoints.isEmpty ? rtePoints : trkPoints
+    }
     private var inPoint = false
+    private var currentPointTag = ""
+    private var pendingBreak = false
     private var curLat: Double?
     private var curLon: Double?
     private var curEle: Double?
@@ -249,8 +264,13 @@ private final class SimpleGpxParser: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         currentElement = elementName
         textBuffer = ""
-        if elementName == "trkpt" || elementName == "rtept" {
+        if elementName == "trkseg" {
+            if !trkPoints.isEmpty {
+                pendingBreak = true
+            }
+        } else if elementName == "trkpt" || elementName == "rtept" {
             inPoint = true
+            currentPointTag = elementName
             curLat = attributeDict["lat"].flatMap(Double.init)
             curLon = attributeDict["lon"].flatMap(Double.init)
             curEle = nil
@@ -270,26 +290,48 @@ private final class SimpleGpxParser: NSObject, XMLParserDelegate {
             } else if elementName == "time" {
                 let d = isoFrac.date(from: trimmed) ?? iso.date(from: trimmed)
                 if let d { curTimeMs = Int64(d.timeIntervalSince1970 * 1000) }
-            } else if elementName == "trkpt" || elementName == "rtept" {
-                if let lat = curLat, let lon = curLon {
-                    let fallbackTs = (points.last?.timestampMs ?? 1_700_000_000_000) + 1000
-                    points.append(
-                        TrackPoint(
-                            id: 0,
-                            trackId: trackId,
-                            seq: points.count,
-                            timestampMs: curTimeMs ?? fallbackTs,
-                            lat: lat,
-                            lon: lon,
-                            rawGpsEleM: curEle,
-                            baroRelEleM: nil,
-                            speedMps: nil,
-                            accuracyM: nil,
-                            isPauseResumeBreak: false
+            } else if elementName == currentPointTag {
+                if let lat = curLat, let lon = curLon,
+                   lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 {
+                    if elementName == "trkpt" {
+                        let fallbackTs = (trkPoints.last?.timestampMs ?? 1_700_000_000_000) + 1000
+                        trkPoints.append(
+                            TrackPoint(
+                                id: 0,
+                                trackId: trackId,
+                                seq: trkPoints.count,
+                                timestampMs: curTimeMs ?? fallbackTs,
+                                lat: lat,
+                                lon: lon,
+                                rawGpsEleM: curEle,
+                                baroRelEleM: nil,
+                                speedMps: nil,
+                                accuracyM: nil,
+                                isPauseResumeBreak: pendingBreak
+                            )
                         )
-                    )
+                        pendingBreak = false
+                    } else {
+                        let fallbackTs = (rtePoints.last?.timestampMs ?? 1_700_000_000_000) + 1000
+                        rtePoints.append(
+                            TrackPoint(
+                                id: 0,
+                                trackId: trackId,
+                                seq: rtePoints.count,
+                                timestampMs: curTimeMs ?? fallbackTs,
+                                lat: lat,
+                                lon: lon,
+                                rawGpsEleM: curEle,
+                                baroRelEleM: nil,
+                                speedMps: nil,
+                                accuracyM: nil,
+                                isPauseResumeBreak: false
+                            )
+                        )
+                    }
                 }
                 inPoint = false
+                currentPointTag = ""
             }
         }
         currentElement = ""
@@ -340,7 +382,8 @@ private final class SimpleTcxParser: NSObject, XMLParserDelegate {
                 let d = isoFrac.date(from: trimmed) ?? iso.date(from: trimmed)
                 if let d { curTimeMs = Int64(d.timeIntervalSince1970 * 1000) }
             case "Trackpoint":
-                if let lat = curLat, let lon = curLon {
+                if let lat = curLat, let lon = curLon,
+                   lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 {
                     let fallbackTs = (points.last?.timestampMs ?? 1_700_000_000_000) + 1000
                     points.append(
                         TrackPoint(

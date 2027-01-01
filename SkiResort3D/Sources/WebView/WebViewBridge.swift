@@ -19,6 +19,20 @@ struct WebHostCallbacks {
     var onReliveExportFinish: () -> Void = {}
 }
 
+/// Breaks the strong retain cycle between WKUserContentController and WebViewBridgeHandler.
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+
+    init(_ target: WKScriptMessageHandler) {
+        self.target = target
+        super.init()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 /// Injects `window.AndroidHost` shim so `3d_ski_resort_map_web` works unmodified inside `WKWebView`.
 final class WebViewBridgeHandler: NSObject, WKScriptMessageHandler {
     static let handlerName = "iosHost"
@@ -41,9 +55,6 @@ final class WebViewBridgeHandler: NSObject, WKScriptMessageHandler {
             onSkiPlanChanged: function(json) { post('onSkiPlanChanged', { json: String(json || '[]') }); },
             onSkiPlanImported: function(title, json) { post('onSkiPlanImported', { title: String(title || ''), json: String(json || '[]') }); },
             onPickReliveMedia: function() { post('onPickReliveMedia'); },
-            onSaveReliveProject: function(projectJson) { post('onSaveReliveProject', { projectJson: String(projectJson || '{}') }); },
-            onLoadReliveProjects: function() { return '[]'; },
-            onDeleteReliveProject: function(id) { post('onDeleteReliveProject', { id: String(id || '') }); },
             onReliveExportStart: function(metaJson) { post('onReliveExportStart', { metaJson: String(metaJson || '{}') }); },
             onReliveExportChunk: function(base64Chunk) { post('onReliveExportChunk', { base64Chunk: String(base64Chunk || '') }); },
             onReliveExportFinish: function() { post('onReliveExportFinish'); },
@@ -103,68 +114,128 @@ final class WebViewBridgeHandler: NSObject, WKScriptMessageHandler {
         }
     }
 
+    private static func jsQuotedString(_ raw: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [raw]),
+              var arr = String(data: data, encoding: .utf8),
+              arr.count >= 2 else {
+            return "\"\""
+        }
+        arr.removeFirst()
+        arr.removeLast()
+        return arr
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    private static func jsJsonExpr(_ rawJson: String) -> String {
+        "JSON.parse(\(jsQuotedString(rawJson)))"
+    }
+
+    private static func evalBridgeRetry(
+        _ webView: WKWebView,
+        channel: String,
+        bodyJs: String
+    ) {
+        let ch = jsQuotedString(channel)
+        let js = """
+        (function(){
+          var seqMap = window.__skiSeq || (window.__skiSeq = {});
+          var seq = (seqMap[\(ch)] = (seqMap[\(ch)] || 0) + 1);
+          var tries = 0;
+          function attempt(){
+            if (seqMap[\(ch)] !== seq) return;
+            try {
+              var b = window.SkiResortBridge;
+              if (b) {
+                var ok = (function(b){ \(bodyJs) })(b);
+                if (ok !== false) return;
+              }
+            } catch (e) {}
+            if (++tries < 30) setTimeout(attempt, 200);
+          }
+          attempt();
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     static func pushUserLocation(_ location: BridgeLocationPayload?, to webView: WKWebView) {
         guard let location else {
-            webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setUserLocation(null);", completionHandler: nil)
+            evalBridgeRetry(webView, channel: "loc", bodyJs: "if(b.setUserLocation){b.setUserLocation(null);return true;}return false;")
             return
         }
         guard let data = try? JSONEncoder().encode(location),
               let json = String(data: data, encoding: .utf8) else {
             return
         }
-        webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setUserLocation(\(json));", completionHandler: nil)
+        evalBridgeRetry(webView, channel: "loc", bodyJs: "if(b.setUserLocation){b.setUserLocation(\(jsJsonExpr(json)));return true;}return false;")
     }
 
     static func pushReplayTrack(_ track: ReplayTrackPayload?, to webView: WKWebView) {
         guard let track else {
-            webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setReplayTrack(null);", completionHandler: nil)
+            evalBridgeRetry(webView, channel: "replay", bodyJs: "if(b.setReplayTrack){b.setReplayTrack(null);return true;}return false;")
             return
         }
         guard let data = try? JSONEncoder().encode(track),
               let json = String(data: data, encoding: .utf8) else {
             return
         }
-        webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setReplayTrack(\(json));", completionHandler: nil)
+        evalBridgeRetry(webView, channel: "replay", bodyJs: "if(b.setReplayTrack){b.setReplayTrack(\(jsJsonExpr(json)));return true;}return false;")
     }
 
     static func sendReplayCommand(action: String, value: Double? = nil, to webView: WKWebView) {
-        let valuePart = value.map { ",value:\($0)" } ?? ""
-        let js = "window.SkiResortBridge && window.SkiResortBridge.controlReplay({action:'\(action)'\(valuePart)});"
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        var payload: [String: Any] = ["action": action]
+        if let value, value.isFinite {
+            payload["value"] = value
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        webView.evaluateJavaScript(
+            "window.SkiResortBridge && window.SkiResortBridge.controlReplay(\(jsJsonExpr(json)));",
+            completionHandler: nil
+        )
     }
 
     static func pushTeammates(_ list: [BridgeTeammatePayload], to webView: WKWebView) {
         guard let data = try? JSONEncoder().encode(list),
               let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setTeammates(\(json));", completionHandler: nil)
+        evalBridgeRetry(webView, channel: "teammates", bodyJs: "if(b.setTeammates){b.setTeammates(\(jsJsonExpr(json)));return true;}return false;")
     }
 
     static func pushMultiReplay(_ payload: BridgeMultiReplayPayload?, to webView: WKWebView) {
         guard let payload else {
-            webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setMultiReplay(null);", completionHandler: nil)
+            evalBridgeRetry(webView, channel: "multiReplay", bodyJs: "if(b.setMultiReplay){b.setMultiReplay(null);return true;}return false;")
             return
         }
         guard let data = try? JSONEncoder().encode(payload),
               let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setMultiReplay(\(json));", completionHandler: nil)
+        evalBridgeRetry(webView, channel: "multiReplay", bodyJs: "if(b.setMultiReplay){b.setMultiReplay(\(jsJsonExpr(json)));return true;}return false;")
     }
 
     static func pushNavigationRoute(_ route: BridgeNavOverlayPayload?, to webView: WKWebView) {
         guard let route else {
-            webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setNavigationRoute(null);", completionHandler: nil)
+            evalBridgeRetry(webView, channel: "nav", bodyJs: "if(b.setNavigationRoute){b.setNavigationRoute(null);return true;}return false;")
             return
         }
         guard let data = try? JSONEncoder().encode(route),
               let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setNavigationRoute(\(json));", completionHandler: nil)
+        evalBridgeRetry(webView, channel: "nav", bodyJs: "if(b.setNavigationRoute){b.setNavigationRoute(\(jsJsonExpr(json)));return true;}return false;")
     }
 
     static func pushWatchActive(_ active: Bool, to webView: WKWebView) {
-        webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setWatchActive(\(active ? "true" : "false"));", completionHandler: nil)
+        let flag = active ? "true" : "false"
+        evalBridgeRetry(webView, channel: "watch", bodyJs: "if(b.setWatchActive){b.setWatchActive(\(flag));return true;}return false;")
     }
 
     static func setPlanInteractionMode(_ mode: PlanInteractionMode, to webView: WKWebView) {
-        webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.setPlanInteractionMode('\(mode.rawValue)');", completionHandler: nil)
+        let modeLit = jsQuotedString(mode.rawValue)
+        evalBridgeRetry(webView, channel: "planMode", bodyJs: "if(b.setPlanInteractionMode){b.setPlanInteractionMode(\(modeLit));return true;}return false;")
+    }
+
+    static func pushSkiPlanWaypoints(_ waypointsJson: String, to webView: WKWebView) {
+        evalBridgeRetry(webView, channel: "plan", bodyJs: "if(b.setSkiPlanWaypoints){b.setSkiPlanWaypoints(\(jsJsonExpr(waypointsJson)));return true;}return false;")
     }
 
     static func sendSkiPlanAction(_ action: String, to webView: WKWebView) {
@@ -175,7 +246,7 @@ final class WebViewBridgeHandler: NSObject, WKScriptMessageHandler {
         case "clear": fn = "clearSkiPlan"
         default: return
         }
-        webView.evaluateJavaScript("window.SkiResortBridge && window.SkiResortBridge.\(fn)();", completionHandler: nil)
+        evalBridgeRetry(webView, channel: "plan", bodyJs: "if(b.\(fn)){b.\(fn)();return true;}return false;")
     }
 
     static func pushPickedReliveMedia(url: String, kind: String, filename: String, to webView: WKWebView) {
@@ -183,7 +254,7 @@ final class WebViewBridgeHandler: NSObject, WKScriptMessageHandler {
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         webView.evaluateJavaScript(
-            "window.dispatchEvent(new CustomEvent('relive-media-picked', { detail: \(json) }));",
+            "window.dispatchEvent(new CustomEvent('relive-media-picked', { detail: \(jsJsonExpr(json)) }));",
             completionHandler: nil
         )
     }

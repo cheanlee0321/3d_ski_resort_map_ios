@@ -12,13 +12,28 @@ enum TeamQrHelper {
 
     static func parseJoinCode(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("team_") && FirebaseRestTeamClient.isSafeId(trimmed) {
+            return trimmed.lowercased()
+        }
         if let url = URL(string: trimmed),
            url.scheme?.lowercased() == "skiresort3d",
            url.host?.lowercased() == "join" {
-            let code = (url.pathComponents.dropFirst().first ?? "")
+            let segment = url.pathComponents.dropFirst().first ?? ""
+            if segment.lowercased().hasPrefix("team_") && FirebaseRestTeamClient.isSafeId(segment) {
+                return segment.lowercased()
+            }
+            let code = segment
                 .filter { $0.isLetter || $0.isNumber }
                 .uppercased()
             return code.count == 6 ? code : nil
+        }
+        if let teamRegex = try? NSRegularExpression(pattern: "/join/(team_[A-Za-z0-9_-]+)(?:$|[^A-Za-z0-9_-])", options: [.caseInsensitive]),
+           let match = teamRegex.firstMatch(in: trimmed, options: [], range: NSRange(location: 0, length: trimmed.utf16.count)),
+           let range = Range(match.range(at: 1), in: trimmed) {
+            let teamId = String(trimmed[range]).lowercased()
+            if FirebaseRestTeamClient.isSafeId(teamId) {
+                return teamId
+            }
         }
         if let regex = try? NSRegularExpression(pattern: "/join/([A-Za-z0-9]{6})(?:$|[^A-Za-z0-9])", options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, options: [], range: NSRange(location: 0, length: trimmed.utf16.count)),
@@ -84,6 +99,10 @@ private struct QrScannerPreview: UIViewRepresentable {
 
     func updateUIView(_ uiView: ScannerContainer, context: Context) {}
 
+    static func dismantleUIView(_ uiView: ScannerContainer, coordinator: Coordinator) {
+        uiView.stopSession()
+    }
+
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
         let onCode: (String) -> Void
         private var delivered = false
@@ -102,8 +121,10 @@ private struct QrScannerPreview: UIViewRepresentable {
 }
 
 private final class ScannerContainer: UIView {
+    private let sessionQueue = DispatchQueue(label: "skiresort3d.qr.camera")
     private var session: AVCaptureSession?
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var isStopped = false
 
     init(coordinator: QrScannerPreview.Coordinator) {
         super.init(frame: .zero)
@@ -117,22 +138,55 @@ private final class ScannerContainer: UIView {
     }
 
     private func setup(coordinator: QrScannerPreview.Coordinator) {
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        switch status {
+        case .authorized:
+            configureSession(coordinator: coordinator)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard granted else { return }
+                DispatchQueue.main.async {
+                    self?.configureSession(coordinator: coordinator)
+                }
+            }
+        default:
+            return
+        }
+    }
+
+    private func configureSession(coordinator: QrScannerPreview.Coordinator) {
         guard let device = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device) else { return }
         let session = AVCaptureSession()
-        if session.canAddInput(input) { session.addInput(input) }
+        guard session.canAddInput(input) else { return }
+        session.addInput(input)
         let output = AVCaptureMetadataOutput()
-        if session.canAddOutput(output) {
-            session.addOutput(output)
-            output.setMetadataObjectsDelegate(coordinator, queue: .main)
+        guard session.canAddOutput(output) else { return }
+        session.addOutput(output)
+        output.setMetadataObjectsDelegate(coordinator, queue: .main)
+        if output.availableMetadataObjectTypes.contains(.qr) {
             output.metadataObjectTypes = [.qr]
         }
         let layer = AVCaptureVideoPreviewLayer(session: session)
         layer.videoGravity = .resizeAspectFill
+        layer.frame = bounds
         self.layer.addSublayer(layer)
         self.session = session
         self.previewLayer = layer
-        DispatchQueue.global(qos: .userInitiated).async { session.startRunning() }
+        sessionQueue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
+            session.startRunning()
+        }
+    }
+
+    func stopSession() {
+        let capture = session
+        sessionQueue.async {
+            self.isStopped = true
+            if capture?.isRunning == true {
+                capture?.stopRunning()
+            }
+        }
     }
 
     override func layoutSubviews() {
@@ -141,6 +195,11 @@ private final class ScannerContainer: UIView {
     }
 
     deinit {
-        session?.stopRunning()
+        let capture = session
+        sessionQueue.async {
+            if capture?.isRunning == true {
+                capture?.stopRunning()
+            }
+        }
     }
 }

@@ -17,7 +17,8 @@ struct ArPeakFinderView: View {
         let obsLat = loc?.lat ?? fallbackResort?.lat ?? 42.862
         let obsLon = loc?.lon ?? fallbackResort?.lon ?? 140.699
         let obsEle = loc?.ele ?? fallbackResort?.topEle ?? 1000.0
-        let heading = ArPeakMath.normalizeAzimuth((loc?.heading ?? motion.yawDeg) + manualAzimuthOffset)
+        let baseHeading = motion.hasReading ? motion.yawDeg : (loc?.heading ?? 0)
+        let heading = ArPeakMath.normalizeAzimuth(baseHeading + manualAzimuthOffset)
 
         let pose = ObserverPose(
             lat: obsLat,
@@ -120,6 +121,7 @@ struct ArPeakFinderView: View {
 private final class ArMotionTracker: ObservableObject {
     @Published var pitchDeg: Double = 0
     @Published var yawDeg: Double = 0
+    @Published var hasReading: Bool = false
     private let manager = CMMotionManager()
 
     func start() {
@@ -127,10 +129,17 @@ private final class ArMotionTracker: ObservableObject {
         manager.deviceMotionUpdateInterval = 1.0 / 20.0
         manager.startDeviceMotionUpdates(using: .xMagneticNorthZVertical, to: .main) { [weak self] motion, _ in
             guard let motion else { return }
-            let pitch = (motion.attitude.pitch * 180.0 / .pi) - 90.0
-            let yaw = ArPeakMath.normalizeAzimuth(-motion.attitude.yaw * 180.0 / .pi)
+            // In .xMagneticNorthZVertical: +X = Magnetic North, +Y = West, +Z = Up.
+            // Rear camera looks along device -Z = (0, 0, -1), mapped by R * (0, 0, -1) = (-m13, -m23, -m33).
+            let m = motion.attitude.rotationMatrix
+            let north = -m.m13
+            let east = m.m23
+            let up = max(-1.0, min(1.0, -m.m33))
+            let azimuthDeg = ArPeakMath.normalizeAzimuth(atan2(east, north) * 180.0 / .pi)
+            let pitch = asin(up) * 180.0 / .pi
             self?.pitchDeg = max(-80, min(80, pitch))
-            self?.yawDeg = yaw
+            self?.yawDeg = azimuthDeg
+            self?.hasReading = true
         }
     }
 
@@ -147,11 +156,17 @@ private struct CameraPreviewLayerView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: CameraContainerView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: CameraContainerView, coordinator: ()) {
+        uiView.stopCamera()
+    }
 }
 
 private final class CameraContainerView: UIView {
+    private let sessionQueue = DispatchQueue(label: "skiresort3d.ar.camera")
     private var session: AVCaptureSession?
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var isStopped = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -165,23 +180,50 @@ private final class CameraContainerView: UIView {
     }
 
     private func setupCamera() {
-        guard AVCaptureDevice.authorizationStatus(for: .video) != .denied else { return }
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        switch status {
+        case .authorized:
+            configureAndStartCamera()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard granted else { return }
+                DispatchQueue.main.async {
+                    self?.configureAndStartCamera()
+                }
+            }
+        default:
+            return
+        }
+    }
+
+    private func configureAndStartCamera() {
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
               let input = try? AVCaptureDeviceInput(device: device) else {
             return
         }
         let capture = AVCaptureSession()
         capture.sessionPreset = .high
-        if capture.canAddInput(input) {
-            capture.addInput(input)
-        }
+        guard capture.canAddInput(input) else { return }
+        capture.addInput(input)
         let layer = AVCaptureVideoPreviewLayer(session: capture)
         layer.videoGravity = .resizeAspectFill
+        layer.frame = bounds
         self.layer.addSublayer(layer)
         self.session = capture
         self.previewLayer = layer
-        DispatchQueue.global(qos: .userInitiated).async {
+        sessionQueue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
             capture.startRunning()
+        }
+    }
+
+    func stopCamera() {
+        let capture = session
+        sessionQueue.async {
+            self.isStopped = true
+            if capture?.isRunning == true {
+                capture?.stopRunning()
+            }
         }
     }
 
@@ -191,6 +233,11 @@ private final class CameraContainerView: UIView {
     }
 
     deinit {
-        session?.stopRunning()
+        let capture = session
+        sessionQueue.async {
+            if capture?.isRunning == true {
+                capture?.stopRunning()
+            }
+        }
     }
 }

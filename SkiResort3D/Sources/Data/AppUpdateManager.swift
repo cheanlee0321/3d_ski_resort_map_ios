@@ -62,7 +62,8 @@ final class AppUpdateManager {
     }
 
     static func isTrustedURL(_ urlString: String) -> Bool {
-        urlString.hasPrefix(releaseRepoPrefix)
+        guard let url = URL(string: urlString)?.standardized else { return false }
+        return url.absoluteString.hasPrefix(releaseRepoPrefix)
     }
 
     func fetchLatestVersion() async throws -> RemoteIOSVersion {

@@ -59,21 +59,36 @@ struct ContentView: View {
             PackDownloadSheet(resort: resort)
                 .environmentObject(viewModel)
         }
-        .sheet(isPresented: $viewModel.showSosSheet) {
+        .sheet(
+            isPresented: Binding(
+                get: { viewModel.showSosSheet && viewModel.activeResortSession == nil },
+                set: { if !$0 { viewModel.showSosSheet = false } }
+            )
+        ) {
             SosSheet()
                 .environmentObject(viewModel)
         }
-        .sheet(isPresented: $viewModel.showWatchSheet) {
+        .sheet(
+            isPresented: Binding(
+                get: { viewModel.showWatchSheet && viewModel.activeResortSession == nil },
+                set: { if !$0 { viewModel.showWatchSheet = false } }
+            )
+        ) {
             WatchSessionSheet()
                 .environmentObject(viewModel)
         }
-        .fullScreenCover(isPresented: $viewModel.showArPeakFinder) {
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { viewModel.showArPeakFinder && viewModel.activeResortSession == nil },
+                set: { if !$0 { viewModel.showArPeakFinder = false } }
+            )
+        ) {
             ArPeakFinderView()
                 .environmentObject(viewModel)
         }
         .sheet(
             isPresented: Binding(
-                get: { viewModel.shareExportItems != nil },
+                get: { viewModel.shareExportItems != nil && viewModel.activeResortSession == nil },
                 set: { if !$0 { viewModel.shareExportItems = nil } }
             )
         ) {
@@ -82,7 +97,10 @@ struct ContentView: View {
             }
         }
         .photosPicker(
-            isPresented: $viewModel.showReliveMediaPicker,
+            isPresented: Binding(
+                get: { viewModel.showReliveMediaPicker && viewModel.activeResortSession == nil },
+                set: { if !$0 { viewModel.showReliveMediaPicker = false } }
+            ),
             selection: $pickedPhotoItem,
             matching: .any(of: [.images, .videos])
         )

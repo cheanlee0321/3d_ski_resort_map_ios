@@ -141,21 +141,29 @@ final class ResortDemGrid {
             return nil
         }
 
-        func loadGrid(key: String, file: String) -> HeightGrid? {
-            guard let section = json[key] as? [String: Any],
-                  let size = (section["size"] as? NSNumber)?.intValue ?? (section["width"] as? NSNumber)?.intValue,
-                  let radius = (section["radius"] as? NSNumber)?.doubleValue ?? (section["halfSize"] as? NSNumber)?.doubleValue,
-                  let binData = repository.readPackAsset(resortId: resortId, relativePath: file) else {
+        func loadGrid(section: [String: Any]?, defaultFile: String, urlKey: String, defaultRadius: Double) -> HeightGrid? {
+            guard let section else { return nil }
+            let file = (section[urlKey] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedFile = (file?.isEmpty == false ? file! : defaultFile)
+            let width = (section["width"] as? NSNumber)?.intValue ?? (section["size"] as? NSNumber)?.intValue ?? 513
+            let height = (section["height"] as? NSNumber)?.intValue ?? width
+            let radius = (section["radius"] as? NSNumber)?.doubleValue ?? (section["halfSize"] as? NSNumber)?.doubleValue ?? defaultRadius
+            let scale = (section["scale"] as? NSNumber)?.doubleValue ?? 0.1
+            guard width >= 2, height >= 2, radius > 0,
+                  let binData = repository.readPackAsset(resortId: resortId, relativePath: resolvedFile) else {
                 return nil
             }
-            let scale = (section["scale"] as? NSNumber)?.doubleValue ?? 0.1
-            return parseUint16LittleEndian(data: binData, width: size, height: size, radiusMeters: radius, scaleToMeters: scale)
+            return parseUint16LittleEndian(data: binData, width: width, height: height, radiusMeters: radius, scaleToMeters: scale)
         }
 
-        guard let nearGrid = loadGrid(key: "near", file: "near.bin") else {
+        let terrain = json["terrain"] as? [String: Any]
+        let nearSection = (terrain?["heightmap"] as? [String: Any]) ?? (json["near"] as? [String: Any])
+        let farSection = (terrain?["backdrop"] as? [String: Any]) ?? (json["far"] as? [String: Any])
+
+        guard let nearGrid = loadGrid(section: nearSection, defaultFile: "near.bin", urlKey: "url", defaultRadius: 4096.0) else {
             return nil
         }
-        let farGrid = loadGrid(key: "far", file: "far.bin")
+        let farGrid = loadGrid(section: farSection, defaultFile: "far.bin", urlKey: "heightmapUrl", defaultRadius: 32000.0)
         return ResortDemGrid(resortId: resortId, originLat: originLat, originLon: originLon, near: nearGrid, far: farGrid)
     }
 }

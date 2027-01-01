@@ -23,6 +23,16 @@ struct RouteWaypoint: Identifiable, Codable, Equatable {
         self.name = name
         self.note = note
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        self.lat = try c.decode(Double.self, forKey: .lat)
+        self.lon = try c.decode(Double.self, forKey: .lon)
+        self.ele = try c.decodeIfPresent(Double.self, forKey: .ele) ?? 0
+        self.name = try c.decodeIfPresent(String.self, forKey: .name)
+        self.note = try c.decodeIfPresent(String.self, forKey: .note)
+    }
 }
 
 struct RouteMetrics: Equatable {

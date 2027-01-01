@@ -27,6 +27,8 @@ final class WebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate {
     var pendingNavRoute: BridgeNavOverlayPayload?
     var pendingTeammates: [BridgeTeammatePayload] = []
     var pendingWatchActive = false
+    var pendingPlanInteractionMode: PlanInteractionMode = .browse
+    var pendingSkiPlanWaypointsJson: String?
     var onPageFinished: ((WebSlot) -> Void)?
 
     func acquire(slot: WebSlot, url: URL, callbacks: WebHostCallbacks) -> WKWebView {
@@ -125,11 +127,30 @@ final class WebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func setPlanInteractionMode(_ mode: PlanInteractionMode) {
+        pendingPlanInteractionMode = mode
         if let wv = resortWebView { WebViewBridgeHandler.setPlanInteractionMode(mode, to: wv) }
     }
 
+    func setSkiPlanWaypoints(_ waypointsJson: String?) {
+        pendingSkiPlanWaypointsJson = waypointsJson
+        if let json = waypointsJson, let wv = resortWebView {
+            WebViewBridgeHandler.pushSkiPlanWaypoints(json, to: wv)
+        }
+    }
+
     func sendSkiPlanAction(_ action: String) {
+        if action == "clear" {
+            pendingSkiPlanWaypointsJson = nil
+        }
         if let wv = resortWebView { WebViewBridgeHandler.sendSkiPlanAction(action, to: wv) }
+    }
+
+    func invalidateResort(resortId: String) {
+        if let current = resortURL?.absoluteString, current.contains("resort=\(resortId)") {
+            resortURL = nil
+        }
+        let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+        WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: Date.distantPast) {}
     }
 
     func pushPickedReliveMedia(url: String, kind: String, filename: String) {
@@ -149,13 +170,12 @@ final class WebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate {
             forMainFrameOnly: true
         )
         controller.addUserScript(shim)
-        controller.add(bridge, name: WebViewBridgeHandler.handlerName)
+        controller.add(WeakScriptMessageHandler(bridge), name: WebViewBridgeHandler.handlerName)
 
         let config = WKWebViewConfiguration()
         config.userContentController = controller
         config.setURLSchemeHandler(AssetSchemeHandler(), forURLScheme: PackRepository.assetScheme)
         config.allowsInlineMediaPlayback = true
-        config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
@@ -184,6 +204,10 @@ final class WebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             if let multi = pendingMultiReplay {
                 WebViewBridgeHandler.pushMultiReplay(multi, to: webView)
+            }
+            WebViewBridgeHandler.setPlanInteractionMode(pendingPlanInteractionMode, to: webView)
+            if let planJson = pendingSkiPlanWaypointsJson {
+                WebViewBridgeHandler.pushSkiPlanWaypoints(planJson, to: webView)
             }
             onPageFinished?(.resort)
         } else if webView === tutorialsWebView {

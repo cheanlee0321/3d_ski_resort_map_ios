@@ -49,8 +49,11 @@ final class SafetyRopeStateMachine {
     ) -> Bool {
         guard packet.teamHash == expectedTeamHash else { return false }
         if let mySlot, packet.memberSlot == mySlot { return false }
-        if let existing = peers[packet.memberSlot], existing.lastSeq == packet.seq && (nowMs - existing.lastSeenMs) < 10_000 {
-            return false
+        if let existing = peers[packet.memberSlot], (nowMs - existing.lastSeenMs) < 10_000 {
+            let delta = (packet.seq - existing.lastSeq) & 0xFF
+            if delta == 0 || delta >= 128 {
+                return false
+            }
         }
 
         let distanceM: Double?

@@ -6,7 +6,7 @@ import WebKit
 final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
     private let repository: PackRepository
     private let lock = NSLock()
-    private var stoppedTasks = Set<ObjectIdentifier>()
+    private var activeTasks = Set<ObjectIdentifier>()
 
     init(repository: PackRepository = .shared) {
         self.repository = repository
@@ -15,6 +15,9 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let taskId = ObjectIdentifier(urlSchemeTask)
+        lock.lock()
+        activeTasks.insert(taskId)
+        lock.unlock()
         guard let url = urlSchemeTask.request.url else {
             finishWithStatus(urlSchemeTask, taskId: taskId, url: URL(string: "skiresort://app/")!, status: 400, body: Data(), mimeType: "text/plain")
             return
@@ -50,12 +53,11 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
             let mediaPrefix = mediaRoot.path.hasSuffix("/") ? mediaRoot.path : mediaRoot.path + "/"
             if resolved.path.hasPrefix(mediaPrefix),
                let data = try? Data(contentsOf: resolved) {
-                finishWithStatus(
+                finishWithDataOrRange(
                     urlSchemeTask,
                     taskId: taskId,
                     url: url,
-                    status: 200,
-                    body: data,
+                    fullData: data,
                     mimeType: mimeType,
                     cacheControl: "private, max-age=3600"
                 )
@@ -127,15 +129,64 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
         lock.lock()
-        stoppedTasks.insert(ObjectIdentifier(urlSchemeTask))
+        activeTasks.remove(ObjectIdentifier(urlSchemeTask))
         lock.unlock()
     }
 
-    private func isStopped(_ taskId: ObjectIdentifier) -> Bool {
+    private func claimActiveTask(_ taskId: ObjectIdentifier) -> Bool {
         lock.lock()
-        let stopped = stoppedTasks.remove(taskId) != nil
+        let active = activeTasks.remove(taskId) != nil
         lock.unlock()
-        return stopped
+        return active
+    }
+
+    private func finishWithDataOrRange(
+        _ task: WKURLSchemeTask,
+        taskId: ObjectIdentifier,
+        url: URL,
+        fullData: Data,
+        mimeType: String,
+        cacheControl: String
+    ) {
+        if let rangeHeader = task.request.value(forHTTPHeaderField: "Range"),
+           rangeHeader.hasPrefix("bytes="),
+           !fullData.isEmpty {
+            let spec = rangeHeader.dropFirst("bytes=".count).split(separator: ",").first.map(String.init) ?? ""
+            let parts = spec.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+            if parts.count == 2 {
+                let total = fullData.count
+                let start = Int(parts[0]) ?? 0
+                let rawEnd = parts[1].isEmpty ? (total - 1) : (Int(parts[1]) ?? (total - 1))
+                let clampedEnd = min(rawEnd, total - 1)
+                if start >= 0 && start <= clampedEnd && start < total {
+                    let slice = fullData.subdata(in: start..<(clampedEnd + 1))
+                    finishWithStatus(
+                        task,
+                        taskId: taskId,
+                        url: url,
+                        status: 206,
+                        body: slice,
+                        mimeType: mimeType,
+                        cacheControl: cacheControl,
+                        extraHeaders: [
+                            "Accept-Ranges": "bytes",
+                            "Content-Range": "bytes \(start)-\(clampedEnd)/\(total)",
+                        ]
+                    )
+                    return
+                }
+            }
+        }
+        finishWithStatus(
+            task,
+            taskId: taskId,
+            url: url,
+            status: 200,
+            body: fullData,
+            mimeType: mimeType,
+            cacheControl: cacheControl,
+            extraHeaders: ["Accept-Ranges": "bytes"]
+        )
     }
 
     private func finishWithStatus(
@@ -145,15 +196,19 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
         status: Int,
         body: Data,
         mimeType: String,
-        cacheControl: String = "no-cache"
+        cacheControl: String = "no-cache",
+        extraHeaders: [String: String] = [:]
     ) {
-        guard !isStopped(taskId) else { return }
-        let headers: [String: String] = [
+        guard claimActiveTask(taskId) else { return }
+        var headers: [String: String] = [
             "Content-Type": Self.isTextMime(mimeType) ? "\(mimeType); charset=utf-8" : mimeType,
             "Content-Length": "\(body.count)",
             "Access-Control-Allow-Origin": "*",
             "Cache-Control": cacheControl,
         ]
+        for (k, v) in extraHeaders {
+            headers[k] = v
+        }
         guard let response = HTTPURLResponse(
             url: url,
             statusCode: status,
@@ -187,6 +242,12 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
         case "woff": return "font/woff"
         case "ttf": return "font/ttf"
         case "wasm": return "application/wasm"
+        case "mp4", "m4v": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "webm": return "video/webm"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
         case "bin": return "application/octet-stream"
         case "gpx", "xml": return "application/xml"
         default: return "application/octet-stream"

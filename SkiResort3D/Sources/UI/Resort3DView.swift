@@ -1,10 +1,12 @@
 import SwiftUI
+import PhotosUI
 
 struct Resort3DView: View {
     @EnvironmentObject private var viewModel: MainViewModel
     let session: ActiveResortSession
     @State private var isPlayingReplay = true
     @State private var replayRate: Double = 1.0
+    @State private var pickedPhotoItem: PhotosPickerItem?
 
     var body: some View {
         let lang = viewModel.settingsStore.settings.language.resolvedCode
@@ -46,6 +48,16 @@ struct Resort3DView: View {
                     onCloseReplay: {
                         viewModel.webViewPool.pushReplay(nil)
                         viewModel.webViewPool.pushMultiReplay(nil)
+                        if let cur = viewModel.activeResortSession,
+                           cur.replayTrack != nil || cur.multiReplay != nil {
+                            viewModel.activeResortSession = ActiveResortSession(
+                                id: cur.id,
+                                resort: cur.resort,
+                                from: cur.from,
+                                replayTrack: nil,
+                                multiReplay: nil
+                            )
+                        }
                     },
                     onOpenWatch: {
                         viewModel.showWatchSheet = true
@@ -198,7 +210,51 @@ struct Resort3DView: View {
                 }
             }
         }
+        .sheet(isPresented: $viewModel.showSosSheet) {
+            SosSheet()
+                .environmentObject(viewModel)
+        }
+        .sheet(isPresented: $viewModel.showWatchSheet) {
+            WatchSessionSheet()
+                .environmentObject(viewModel)
+        }
+        .fullScreenCover(isPresented: $viewModel.showArPeakFinder) {
+            ArPeakFinderView()
+                .environmentObject(viewModel)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { viewModel.shareExportItems != nil },
+                set: { if !$0 { viewModel.shareExportItems = nil } }
+            )
+        ) {
+            if let items = viewModel.shareExportItems {
+                ActivityShareSheet(items: items)
+            }
+        }
+        .photosPicker(
+            isPresented: $viewModel.showReliveMediaPicker,
+            selection: $pickedPhotoItem,
+            matching: .any(of: [.images, .videos])
+        )
+        .onChange(of: pickedPhotoItem) { newItem in
+            guard let newItem else { return }
+            let isVideo = newItem.supportedContentTypes.contains { $0.conforms(to: .movie) }
+            let ext = isVideo ? "mp4" : "jpg"
+            let kind = isVideo ? "video" : "photo"
+            let filename = "relive-\(Int64(Date().timeIntervalSince1970 * 1000)).\(ext)"
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    viewModel.handlePickedReliveMedia(data: data, filename: filename, kind: kind)
+                }
+                pickedPhotoItem = nil
+            }
+        }
         .onDisappear {
+            viewModel.showSkiPlanPanel = false
+            viewModel.setPlanMode(.browse)
+            viewModel.skiPlanWaypoints = []
+            viewModel.webViewPool.setSkiPlanWaypoints(nil)
             if session.replayTrack != nil || session.multiReplay != nil {
                 viewModel.webViewPool.pushReplay(nil)
                 viewModel.webViewPool.pushMultiReplay(nil)

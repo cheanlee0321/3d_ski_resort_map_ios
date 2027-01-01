@@ -33,6 +33,15 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
     private var pendingBreakFlag = false
     private var recordingTimer: Timer?
     private var seqCounter = 0
+    private var pendingDbTask: Task<Void, Never>?
+
+    private func enqueueDbWrite(_ work: @escaping @Sendable () async -> Void) {
+        let prev = pendingDbTask
+        pendingDbTask = Task {
+            await prev?.value
+            await work()
+        }
+    }
 
     init(database: SkiResortDatabase = .shared, packRepository: PackRepository = .shared) {
         self.database = database
@@ -145,8 +154,9 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
         lastRecordedLocation = nil
         pendingBreakFlag = false
 
-        Task {
-            await database.upsertTrack(track)
+        let db = self.database
+        enqueueDbWrite {
+            await db.upsertTrack(track)
         }
 
         recordingTimer?.invalidate()
@@ -181,20 +191,20 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
 
         track.endTimeMs = Int64(Date().timeIntervalSince1970 * 1000)
         track.isRecording = false
-
-        let points = await database.fetchPoints(trackId: track.id)
-        let demGrid = track.resortId.flatMap { ResortDemGrid.load(resortId: $0, repository: packRepository) }
-        let computed = TrackStatsCalculator.compute(track: track, points: points, demGrid: demGrid)
-
-        await database.upsertTrack(computed.updatedTrack)
-        await database.replaceSegments(trackId: track.id, segments: computed.segments)
-
         activeTrack = nil
         livePointCount = 0
         liveDistanceM = 0
         liveSpeedKmh = 0
         liveElapsedSec = 0
         lastRecordedLocation = nil
+
+        await pendingDbTask?.value
+        let points = await database.fetchPoints(trackId: track.id)
+        let demGrid = track.resortId.flatMap { ResortDemGrid.load(resortId: $0, repository: packRepository) }
+        let computed = TrackStatsCalculator.compute(track: track, points: points, demGrid: demGrid)
+
+        await database.upsertTrack(computed.updatedTrack)
+        await database.replaceSegments(trackId: track.id, segments: computed.segments)
         return computed.updatedTrack
     }
 
@@ -237,6 +247,7 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
             }
 
             if self.recordingState == .recording, let track = self.activeTrack {
+                var batch: [TrackPoint] = []
                 for loc in locations {
                     if loc.horizontalAccuracy < 0 || loc.horizontalAccuracy > 65 { continue }
                     let tsMs = Int64(loc.timestamp.timeIntervalSince1970 * 1000)
@@ -260,7 +271,15 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
                         self.liveDistanceM += loc.distance(from: prev)
                     }
                     self.lastRecordedLocation = loc
-                    await self.database.insertPoint(pt)
+                    batch.append(pt)
+                }
+                if !batch.isEmpty {
+                    let db = self.database
+                    self.enqueueDbWrite {
+                        for pt in batch {
+                            await db.insertPoint(pt)
+                        }
+                    }
                 }
             }
         }

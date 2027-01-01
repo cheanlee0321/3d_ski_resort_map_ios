@@ -6,6 +6,7 @@ enum SosMessageBuilder {
     }
 
     static func formatDms(_ coord: Double, isLat: Bool) -> String {
+        guard coord.isFinite else { return "--" }
         let dir = isLat ? (coord >= 0 ? "N" : "S") : (coord >= 0 ? "E" : "W")
         let absVal = abs(coord)
         let totalTenths = Int64((absVal * 36_000.0).rounded())
@@ -40,7 +41,7 @@ enum SosMessageBuilder {
         timeZone: TimeZone = .current
     ) -> String {
         let timeText = formatTimestamp(timestampMs, timeZone: timeZone)
-        let hasFix = lat != nullOrNil && lon != nil
+        let hasFix = (lat?.isFinite == true) && (lon?.isFinite == true)
         let eleText = elevationM.map { String(format: "%.0f m", $0) }
         let accText = accuracyM.map { String(format: "±%.0f m", $0) }
         let batText = batteryPct.map { "\(min(max($0, 0), 100))%" }

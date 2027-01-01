@@ -29,7 +29,8 @@ enum ZipExtractor {
         try extract(data: data, to: destinationURL)
     }
 
-    static func extract(data: Data, to destinationURL: URL) throws {
+    static func extract(data input: Data, to destinationURL: URL) throws {
+        let data = input.startIndex == 0 ? input : Data(input)
         let fm = FileManager.default
         try fm.createDirectory(at: destinationURL, withIntermediateDirectories: true)
         let rootURL = destinationURL.standardizedFileURL.resolvingSymlinksInPath()
@@ -56,6 +57,7 @@ enum ZipExtractor {
             }
 
             let method = readUInt16LE(data, at: cursor + 10)
+            let expectedCrc = readUInt32LE(data, at: cursor + 16)
             let compressedSize = Int(readUInt32LE(data, at: cursor + 20))
             let uncompressedSize = Int(readUInt32LE(data, at: cursor + 24))
             let nameLength = Int(readUInt16LE(data, at: cursor + 28))
@@ -86,13 +88,15 @@ enum ZipExtractor {
 
             let outputURL = rootURL.appendingPathComponent(normalizedName).standardizedFileURL
             let outPath = outputURL.path
-            guard outPath == rootURL.path || outPath.hasPrefix(rootPrefix) else {
-                throw ZipExtractionError.unsafeEntryPath(entryName)
-            }
-
             if normalizedName.hasSuffix("/") {
+                guard outPath == rootURL.path || outPath.hasPrefix(rootPrefix) else {
+                    throw ZipExtractionError.unsafeEntryPath(entryName)
+                }
                 try fm.createDirectory(at: outputURL, withIntermediateDirectories: true)
                 continue
+            }
+            guard outPath.hasPrefix(rootPrefix) else {
+                throw ZipExtractionError.unsafeEntryPath(entryName)
             }
 
             guard localHeaderOffset + 30 <= data.count else {
@@ -113,11 +117,17 @@ enum ZipExtractor {
             let fileBytes: Data
             switch method {
             case 0:
+                guard payload.count == uncompressedSize else {
+                    throw ZipExtractionError.decompressionFailed(entryName)
+                }
                 fileBytes = payload
             case 8:
                 fileBytes = try inflateRawDeflate(payload, expectedSize: uncompressedSize, name: entryName)
             default:
                 throw ZipExtractionError.unsupportedCompression(method)
+            }
+            if expectedCrc != 0 && crc32(fileBytes) != expectedCrc {
+                throw ZipExtractionError.decompressionFailed("CRC mismatch for \(entryName)")
             }
 
             try fm.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -132,7 +142,10 @@ enum ZipExtractor {
         var i = data.count - minSize
         while i >= searchStart {
             if readUInt32LE(data, at: i) == eocdSignature {
-                return i
+                let commentLen = Int(readUInt16LE(data, at: i + 20))
+                if i + 22 + commentLen == data.count {
+                    return i
+                }
             }
             i -= 1
         }
@@ -143,7 +156,11 @@ enum ZipExtractor {
         if expectedSize == 0 {
             return Data()
         }
-        let destinationCapacity = max(expectedSize, 64)
+        let maxAllowedSize = 256 * 1024 * 1024
+        guard expectedSize > 0, expectedSize <= maxAllowedSize else {
+            throw ZipExtractionError.decompressionFailed(name)
+        }
+        let destinationCapacity = expectedSize + 1
         var output = Data(count: destinationCapacity)
         let decodedSize = compressed.withUnsafeBytes { srcRaw -> Int in
             output.withUnsafeMutableBytes { dstRaw -> Int in
@@ -161,13 +178,23 @@ enum ZipExtractor {
                 )
             }
         }
-        guard decodedSize > 0 else {
+        guard decodedSize == expectedSize else {
             throw ZipExtractionError.decompressionFailed(name)
         }
-        if decodedSize < output.count {
-            output.removeSubrange(decodedSize..<output.count)
-        }
+        output.removeSubrange(decodedSize..<output.count)
         return output
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                let mask = UInt32(bitPattern: -Int32(crc & 1))
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask)
+            }
+        }
+        return ~crc
     }
 
     private static func readUInt16LE(_ data: Data, at offset: Int) -> UInt16 {

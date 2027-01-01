@@ -116,8 +116,8 @@ private struct ResortRowView: View {
         let sizeText = viewModel.estimatedPackSizeText(resortId: resort.id)
         let status = viewModel.downloadStatuses[resort.id] ?? .idle
 
-        Button(action: onTap) {
-            HStack(spacing: 12) {
+        HStack(spacing: 12) {
+            Button(action: onTap) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(resort.localizedName(for: lang))
@@ -138,31 +138,19 @@ private struct ResortRowView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
-                    HStack(spacing: 8) {
-                        if case .downloading(let progress, _, _) = status {
+                    if case .downloading(let progress, _, _) = status {
+                        HStack(spacing: 8) {
                             ProgressView(value: progress)
                                 .frame(width: 90)
                             Text("\(Int(progress * 100))%")
                                 .font(.caption2.monospacedDigit())
-                        } else if case .extracting = status {
-                            Text(s.extracting)
-                                .font(.caption2)
-                                .foregroundColor(.blue)
-                        } else if isUpdatable {
-                            Button(action: onUpdateTap) {
-                                Label(
-                                    sizeText.map { "\(s.updateAvailable) (\($0))" } ?? s.updateAvailable,
-                                    systemImage: "arrow.triangle.2.circlepath"
-                                )
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.blue.opacity(0.15))
-                                .foregroundColor(.blue)
-                                .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        } else if isOffline {
+                        }
+                    } else if case .extracting = status {
+                        Text(s.extracting)
+                            .font(.caption2)
+                            .foregroundColor(.blue)
+                    } else if !isUpdatable {
+                        if isOffline {
                             Label(s.offlineReady, systemImage: "checkmark.circle.fill")
                                 .font(.caption2)
                                 .foregroundColor(.green)
@@ -176,11 +164,36 @@ private struct ResortRowView: View {
                         }
                     }
                 }
-                Spacer()
-                Image(systemName: isOffline ? "cube.fill" : "arrow.down.to.line")
-                    .foregroundColor(isOffline ? .accentColor : .secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            if isUpdatable && {
+                if case .downloading = status { return false }
+                if case .extracting = status { return false }
+                return true
+            }() {
+                Button(action: onUpdateTap) {
+                    Label(
+                        sizeText.map { "\(s.updateAvailable) (\($0))" } ?? s.updateAvailable,
+                        systemImage: "arrow.triangle.2.circlepath"
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.blue.opacity(0.15))
+                    .foregroundColor(.blue)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.borderless)
+            } else {
+                Button(action: onTap) {
+                    Image(systemName: isOffline ? "cube.fill" : "arrow.down.to.line")
+                        .foregroundColor(isOffline ? .accentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+            }
         }
         .swipeActions(edge: .trailing) {
             if viewModel.packRepository.isPackDownloaded(resortId: resort.id) {

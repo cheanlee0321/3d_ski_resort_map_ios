@@ -159,10 +159,12 @@ enum ArPeakMath {
 
         // De-overlap nearby labels vertically
         visible.sort { $0.screenX < $1.screenX }
-        for i in 1..<visible.count {
-            if abs(visible[i].screenX - visible[i - 1].screenX) < 0.14 &&
-                abs(visible[i].labelY - visible[i - 1].labelY) < 0.06 {
-                visible[i].labelY = max(0.06, visible[i - 1].labelY - 0.065)
+        if visible.count > 1 {
+            for i in 1..<visible.count {
+                if abs(visible[i].screenX - visible[i - 1].screenX) < 0.14 &&
+                    abs(visible[i].labelY - visible[i - 1].labelY) < 0.06 {
+                    visible[i].labelY = max(0.06, visible[i - 1].labelY - 0.065)
+                }
             }
         }
         return visible

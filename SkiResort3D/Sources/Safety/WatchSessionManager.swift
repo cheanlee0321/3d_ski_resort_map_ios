@@ -41,14 +41,16 @@ final class WatchSessionManager: ObservableObject {
 
     func extendSession(minutes: Int) {
         guard let current = activeSession else { return }
+        let base = max(Date(), current.deadline)
         let updated = WatchSession(
             id: current.id,
             label: current.label,
             startedAt: current.startedAt,
-            deadline: current.deadline.addingTimeInterval(TimeInterval(minutes * 60))
+            deadline: base.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
         )
         activeSession = updated
         save(updated)
+        updateRemaining()
         scheduleNotification(for: updated)
     }
 

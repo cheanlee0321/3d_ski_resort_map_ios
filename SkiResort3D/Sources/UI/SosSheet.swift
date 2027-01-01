@@ -5,12 +5,14 @@ struct SosSheet: View {
     @EnvironmentObject private var viewModel: MainViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
+    @State private var batteryPercent: Int?
+    @State private var previousBatteryMonitoring = false
 
-    private var batteryPercent: Int? {
-        UIDevice.current.isBatteryMonitoringEnabled = true
-        let level = UIDevice.current.batteryLevel
-        return level >= 0 ? Int(level * 100) : nil
-    }
+    private static let smsBodyAllowed: CharacterSet = {
+        var cs = CharacterSet.urlQueryAllowed
+        cs.remove(charactersIn: "&+=")
+        return cs
+    }()
 
     var body: some View {
         let s = viewModel.strings
@@ -50,7 +52,7 @@ struct SosSheet: View {
                         }
                     }
 
-                    if let encoded = msg.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                    if let encoded = msg.addingPercentEncoding(withAllowedCharacters: Self.smsBodyAllowed),
                        let smsURL = URL(string: "sms:&body=\(encoded)") {
                         Link(destination: smsURL) {
                             Label(s.sendSms, systemImage: "message.fill")
@@ -83,6 +85,15 @@ struct SosSheet: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(s.close) { dismiss() }
                 }
+            }
+            .onAppear {
+                previousBatteryMonitoring = UIDevice.current.isBatteryMonitoringEnabled
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                let level = UIDevice.current.batteryLevel
+                batteryPercent = level >= 0 ? Int(level * 100) : nil
+            }
+            .onDisappear {
+                UIDevice.current.isBatteryMonitoringEnabled = previousBatteryMonitoring
             }
         }
     }

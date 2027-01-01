@@ -15,6 +15,7 @@ final class ReliveExportBridge {
     private var activeMimeType: String = "video/mp4"
     private var pendingGpxXml: String?
     private var pendingGpxName: String = "track.gpx"
+    private var hasWriteError: Bool = false
 
     init(baseDirectory: URL? = nil) {
         if let baseDirectory {
@@ -71,6 +72,7 @@ final class ReliveExportBridge {
             activeMimeType = mimeType
             pendingGpxXml = gpxXml
             pendingGpxName = gpxName
+            hasWriteError = false
         } catch {
             abortLocked(deletePartial: true)
         }
@@ -80,7 +82,12 @@ final class ReliveExportBridge {
         guard !chunk.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
-        try? activeHandle?.write(contentsOf: chunk)
+        guard !hasWriteError, let handle = activeHandle else { return }
+        do {
+            try handle.write(contentsOf: chunk)
+        } catch {
+            hasWriteError = true
+        }
     }
 
     func appendBase64Chunk(_ base64Chunk: String) {
@@ -99,12 +106,19 @@ final class ReliveExportBridge {
         let mimeType = activeMimeType
         let gpxXml = pendingGpxXml
         let gpxName = pendingGpxName
+        let failed = hasWriteError
         try? activeHandle?.synchronize()
         try? activeHandle?.close()
         activeHandle = nil
         activeFileURL = nil
         pendingGpxXml = nil
+        hasWriteError = false
         lock.unlock()
+
+        if failed {
+            try? FileManager.default.removeItem(at: videoURL)
+            return nil
+        }
 
         var files: [URL] = [videoURL]
         if let gpxXml, !gpxXml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

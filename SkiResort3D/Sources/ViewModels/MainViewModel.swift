@@ -152,10 +152,24 @@ final class MainViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        self.watchSessionManager.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
         self.watchSessionManager.$activeSession
             .receive(on: DispatchQueue.main)
             .sink { [weak self] session in
                 self?.webViewPool.pushWatchActive(session != nil)
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        self.locationManager.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
                 self?.objectWillChange.send()
             }
             .store(in: &cancellables)
@@ -265,6 +279,11 @@ final class MainViewModel: ObservableObject {
         return GeoUtils.findNearestResort(lat: loc.lat, lon: loc.lon, resorts: catalog.resorts)
     }
 
+    private var pendingPackOpenFrom: String?
+    private var pendingPackReplay: ReplayTrackPayload?
+    private var pendingPackMultiReplay: BridgeMultiReplayPayload?
+    private var downloadTokens: [String: UUID] = [:]
+
     func openResort(
         id: String,
         from: String? = nil,
@@ -283,31 +302,49 @@ final class MainViewModel: ObservableObject {
                 multiReplay: multiReplay
             )
         } else {
+            pendingPackOpenFrom = from
+            pendingPackReplay = replay
+            pendingPackMultiReplay = multiReplay
             pendingPackPrompt = resort
         }
     }
 
     func startPackDownload(resort: ResortItem, openAfter: Bool = true) {
-        downloadTasks[resort.id]?.cancel()
+        let token = UUID()
+        downloadTokens[resort.id] = token
+        let previousTask = downloadTasks[resort.id]
+        previousTask?.cancel()
         downloadTasks[resort.id] = Task {
+            _ = await previousTask?.value
+            guard !Task.isCancelled, self.downloadTokens[resort.id] == token else { return }
             do {
                 try await packDownloadManager.downloadPack(resortId: resort.id) { [weak self] status in
-                    self?.downloadStatuses[resort.id] = status
+                    guard let self, self.downloadTokens[resort.id] == token else { return }
+                    self.downloadStatuses[resort.id] = status
                 }
+                guard self.downloadTokens[resort.id] == token else { return }
+                webViewPool.invalidateResort(resortId: resort.id)
                 refreshCatalog()
+                let reopenFrom = pendingPackPrompt?.id == resort.id ? pendingPackOpenFrom : "list"
+                let reopenReplay = pendingPackPrompt?.id == resort.id ? pendingPackReplay : nil
+                let reopenMulti = pendingPackPrompt?.id == resort.id ? pendingPackMultiReplay : nil
                 if pendingPackPrompt?.id == resort.id {
                     pendingPackPrompt = nil
+                    pendingPackOpenFrom = nil
+                    pendingPackReplay = nil
+                    pendingPackMultiReplay = nil
                 }
                 if openAfter {
-                    openResort(id: resort.id, from: "list")
+                    openResort(id: resort.id, from: reopenFrom ?? "list", replay: reopenReplay, multiReplay: reopenMulti)
                 }
             } catch {
-                // Status updated to .error
+                // Status updated to .error if token still matches
             }
         }
     }
 
     func cancelPackDownload(resortId: String) {
+        downloadTokens[resortId] = UUID()
         downloadTasks[resortId]?.cancel()
         downloadTasks[resortId] = nil
         downloadStatuses[resortId] = .idle
@@ -315,6 +352,7 @@ final class MainViewModel: ObservableObject {
 
     func deletePack(resortId: String) {
         _ = packDownloadManager.deleteDownloadedPack(resortId: resortId)
+        webViewPool.invalidateResort(resortId: resortId)
         refreshCatalog()
     }
 
@@ -364,14 +402,16 @@ final class MainViewModel: ObservableObject {
         await loadRoutes()
     }
 
-    func updateSkiPlanFromWeb(json: String) {
+    @discardableResult
+    func updateSkiPlanFromWeb(json: String) -> Bool {
         guard let data = json.data(using: .utf8),
-              let parsed = try? JSONDecoder().decode([RouteWaypoint].self, from: data) else { return }
+              let parsed = try? JSONDecoder().decode([RouteWaypoint].self, from: data) else { return false }
         skiPlanWaypoints = parsed
+        return true
     }
 
     func importSkiPlanFromWeb(title: String, json: String) {
-        updateSkiPlanFromWeb(json: json)
+        guard updateSkiPlanFromWeb(json: json) else { return }
         saveCurrentSkiPlan(title: title)
     }
 
@@ -426,6 +466,9 @@ final class MainViewModel: ObservableObject {
 
     func advanceNavigationWaypoint() {
         navigationState = NavigationEngine.advanceWaypoint(state: navigationState)
+        if let loc = locationManager.userLocation, navigationState.isActive {
+            navigationState = NavigationEngine.update(state: navigationState, location: loc)
+        }
         syncNavOverlayToWeb()
     }
 
@@ -599,6 +642,7 @@ final class MainViewModel: ObservableObject {
             ? trimmed.lowercased()
             : trimmed.uppercased()
         guard teamBackend.activeRoom?.inviteCode != normalized else { return }
+        guard teamBackend.joinedRooms.contains(where: { $0.inviteCode == normalized }) else { return }
         if let oldCode = teamBackend.activeRoom?.inviteCode {
             stopSyncAndClearFirebaseLocation(for: oldCode)
         }

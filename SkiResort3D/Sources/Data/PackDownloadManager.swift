@@ -43,6 +43,7 @@ final class PackDownloadManager {
     private let repository: PackRepository
     private let session: URLSession
     private var cachedManifest: RemotePacksManifest?
+    private var activeDownloads: Set<String> = []
     private let lock = NSLock()
 
     private var localManifestURL: URL {
@@ -127,13 +128,26 @@ final class PackDownloadManager {
             throw err
         }
 
+        lock.lock()
+        let alreadyActive = !activeDownloads.insert(resortId).inserted
+        lock.unlock()
+        if alreadyActive {
+            throw NSError(domain: "PackDownload", code: -3, userInfo: [
+                NSLocalizedDescriptionKey: "Download already in progress for \(resortId)"
+            ])
+        }
+
         let fm = FileManager.default
-        let tempZipURL = fm.temporaryDirectory.appendingPathComponent("\(resortId).zip.part")
-        let stagingDir = repository.packsRootURL.appendingPathComponent(".tmp_\(resortId)", isDirectory: true)
-        let backupDir = repository.packsRootURL.appendingPathComponent(".bak_\(resortId)", isDirectory: true)
+        let nonce = UUID().uuidString.prefix(8)
+        let tempZipURL = fm.temporaryDirectory.appendingPathComponent("\(resortId)_\(nonce).zip.part")
+        let stagingDir = repository.packsRootURL.appendingPathComponent(".tmp_\(resortId)_\(nonce)", isDirectory: true)
+        let backupDir = repository.packsRootURL.appendingPathComponent(".bak_\(resortId)_\(nonce)", isDirectory: true)
         let targetDir = repository.downloadedPackDir(resortId: resortId)
 
         defer {
+            lock.lock()
+            activeDownloads.remove(resortId)
+            lock.unlock()
             try? fm.removeItem(at: tempZipURL)
             try? fm.removeItem(at: stagingDir)
         }

@@ -21,6 +21,10 @@ struct ExploreView: View {
                     onRequestOpenPortal: {
                         viewModel.selectedTab = .resorts
                     },
+                    onCloseReplay: {
+                        viewModel.webViewPool.pushReplay(nil)
+                        viewModel.webViewPool.pushMultiReplay(nil)
+                    },
                     onOpenWatch: {
                         viewModel.showWatchSheet = true
                     },

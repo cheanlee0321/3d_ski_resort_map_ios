@@ -17,6 +17,8 @@ actor SkiResortDatabase {
             Self.execStatic(handle, "PRAGMA foreign_keys = ON;")
             Self.execStatic(handle, "PRAGMA journal_mode = WAL;")
             Self.createSchema(handle)
+        } else if let handle {
+            sqlite3_close(handle)
         }
     }
 
@@ -128,12 +130,35 @@ actor SkiResortDatabase {
     func upsertTrack(_ track: TrackRecord) {
         guard let db else { return }
         let sql = """
-        INSERT OR REPLACE INTO tracks (
+        INSERT INTO tracks (
             id, title, activity_type, resort_id, start_time_ms, end_time_ms, is_recording,
             point_count, total_distance_m, ski_descent_distance_m, ski_vertical_drop_m,
             ski_run_count, lift_ascent_m, walk_ascent_m, hike_ascent_m, hike_descent_m,
             duration_sec, moving_sec, max_speed_kmh, avg_speed_kmh, min_ele_m, max_ele_m, dem_corrected
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            title = excluded.title,
+            activity_type = excluded.activity_type,
+            resort_id = excluded.resort_id,
+            start_time_ms = excluded.start_time_ms,
+            end_time_ms = excluded.end_time_ms,
+            is_recording = excluded.is_recording,
+            point_count = excluded.point_count,
+            total_distance_m = excluded.total_distance_m,
+            ski_descent_distance_m = excluded.ski_descent_distance_m,
+            ski_vertical_drop_m = excluded.ski_vertical_drop_m,
+            ski_run_count = excluded.ski_run_count,
+            lift_ascent_m = excluded.lift_ascent_m,
+            walk_ascent_m = excluded.walk_ascent_m,
+            hike_ascent_m = excluded.hike_ascent_m,
+            hike_descent_m = excluded.hike_descent_m,
+            duration_sec = excluded.duration_sec,
+            moving_sec = excluded.moving_sec,
+            max_speed_kmh = excluded.max_speed_kmh,
+            avg_speed_kmh = excluded.avg_speed_kmh,
+            min_ele_m = excluded.min_ele_m,
+            max_ele_m = excluded.max_ele_m,
+            dem_corrected = excluded.dem_corrected;
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
@@ -194,40 +219,51 @@ actor SkiResortDatabase {
 
     func replaceSegments(trackId: String, segments: [TrackSegment]) {
         guard let db else { return }
-        Self.execStatic(db, "BEGIN TRANSACTION;")
+        guard sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil) == SQLITE_OK else { return }
+        var ok = true
+
         var delStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, "DELETE FROM track_segments WHERE track_id = ?;", -1, &delStmt, nil) == SQLITE_OK {
             bindText(delStmt, 1, trackId)
-            sqlite3_step(delStmt)
+            if sqlite3_step(delStmt) != SQLITE_DONE { ok = false }
             sqlite3_finalize(delStmt)
+        } else {
+            ok = false
         }
 
-        let insertSql = """
-        INSERT INTO track_segments (
-            track_id, seq, kind, start_time_ms, end_time_ms, start_seq, end_seq,
-            distance_m, ele_delta_m, max_speed_kmh, avg_speed_kmh
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, insertSql, -1, &stmt, nil) == SQLITE_OK {
-            for seg in segments {
-                sqlite3_reset(stmt)
-                bindText(stmt, 1, seg.trackId)
-                sqlite3_bind_int(stmt, 2, Int32(seg.seq))
-                bindText(stmt, 3, seg.kind)
-                sqlite3_bind_int64(stmt, 4, seg.startTimeMs)
-                sqlite3_bind_int64(stmt, 5, seg.endTimeMs)
-                sqlite3_bind_int(stmt, 6, Int32(seg.startSeq))
-                sqlite3_bind_int(stmt, 7, Int32(seg.endSeq))
-                sqlite3_bind_double(stmt, 8, seg.distanceM)
-                sqlite3_bind_double(stmt, 9, seg.eleDeltaM)
-                sqlite3_bind_double(stmt, 10, seg.maxSpeedKmh)
-                sqlite3_bind_double(stmt, 11, seg.avgSpeedKmh)
-                sqlite3_step(stmt)
+        if ok {
+            let insertSql = """
+            INSERT INTO track_segments (
+                track_id, seq, kind, start_time_ms, end_time_ms, start_seq, end_seq,
+                distance_m, ele_delta_m, max_speed_kmh, avg_speed_kmh
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, insertSql, -1, &stmt, nil) == SQLITE_OK {
+                for seg in segments {
+                    sqlite3_reset(stmt)
+                    bindText(stmt, 1, seg.trackId)
+                    sqlite3_bind_int(stmt, 2, Int32(seg.seq))
+                    bindText(stmt, 3, seg.kind)
+                    sqlite3_bind_int64(stmt, 4, seg.startTimeMs)
+                    sqlite3_bind_int64(stmt, 5, seg.endTimeMs)
+                    sqlite3_bind_int(stmt, 6, Int32(seg.startSeq))
+                    sqlite3_bind_int(stmt, 7, Int32(seg.endSeq))
+                    sqlite3_bind_double(stmt, 8, seg.distanceM)
+                    sqlite3_bind_double(stmt, 9, seg.eleDeltaM)
+                    sqlite3_bind_double(stmt, 10, seg.maxSpeedKmh)
+                    sqlite3_bind_double(stmt, 11, seg.avgSpeedKmh)
+                    if sqlite3_step(stmt) != SQLITE_DONE {
+                        ok = false
+                        break
+                    }
+                }
+                sqlite3_finalize(stmt)
+            } else {
+                ok = false
             }
-            sqlite3_finalize(stmt)
         }
-        Self.execStatic(db, "COMMIT;")
+        Self.execStatic(db, ok ? "COMMIT;" : "ROLLBACK;")
     }
 
     func fetchTracks() -> [TrackRecord] {
