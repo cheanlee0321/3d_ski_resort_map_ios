@@ -18,6 +18,7 @@ RELEASE_NOTES=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --signing-mode) SIGNING_MODE="$2"; shift 2 ;;
+    --release-repo) RELEASE_REPO="$2"; shift 2 ;;
     --test) RUN_TESTS="true"; shift ;;
     --tag) TAG="$2"; shift 2 ;;
     --release-notes) RELEASE_NOTES="$2"; shift 2 ;;

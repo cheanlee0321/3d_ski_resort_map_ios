@@ -16,6 +16,11 @@ enum RecordingPowerMode: String, CaseIterable, Codable, Identifiable {
 }
 
 struct AppSettings: Codable, Equatable {
+    static var bundledDefaultFirebaseDatabaseURL: String {
+        let raw = Bundle.main.object(forInfoDictionaryKey: "DEFAULT_FIREBASE_RTDB_URL") as? String ?? ""
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var language: AppLanguage = .system
     var unitSystem: UnitSystem = .metric
     var defaultActivityType: RecordingActivityType = .ski
@@ -74,12 +79,18 @@ final class SettingsStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        var loaded: AppSettings
         if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
-            self.settings = decoded
+            loaded = decoded
         } else {
-            self.settings = AppSettings()
+            loaded = AppSettings()
         }
+        if loaded.firebaseDatabaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !AppSettings.bundledDefaultFirebaseDatabaseURL.isEmpty {
+            loaded.firebaseDatabaseURL = AppSettings.bundledDefaultFirebaseDatabaseURL
+        }
+        self.settings = loaded
     }
 
     var strings: AppStrings {

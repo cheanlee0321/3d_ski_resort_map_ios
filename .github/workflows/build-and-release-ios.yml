@@ -25,9 +25,19 @@ on:
           - adhoc
           - testflight
       publish_release:
-        description: "Publish to cheanlee0321/3d_ski_resort_map_ios-releases"
+        description: "Publish to target GitHub Releases repository"
         required: false
         default: true
+        type: boolean
+      release_repo:
+        description: "Target GitHub Releases repo (owner/repo)"
+        required: false
+        default: "cheanlee0321/3d_ski_resort_map_ios-releases"
+        type: string
+      use_private_firebase:
+        description: "Inject PRIVATE_FIREBASE_RTDB_URL into WebAssets and Info.plist"
+        required: false
+        default: false
         type: boolean
       run_tests:
         description: "Run XCTest suite on simulator"
@@ -49,8 +59,26 @@ jobs:
         env:
           WEB_REPO_TOKEN: ${{ secrets.WEB_REPO_TOKEN }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          USE_PRIVATE_FIREBASE: ${{ inputs.use_private_firebase }}
+          PRIVATE_FIREBASE_RTDB_URL: ${{ secrets.PRIVATE_FIREBASE_RTDB_URL }}
         run: |
-          if [[ ! -f "SkiResort3D/Resources/WebAssets/index.html" ]]; then
+          if [[ "$USE_PRIVATE_FIREBASE" == "true" ]]; then
+            if [[ -z "$PRIVATE_FIREBASE_RTDB_URL" ]]; then
+              echo "ERROR: PRIVATE_FIREBASE_RTDB_URL secret is required when use_private_firebase=true." >&2
+              exit 1
+            fi
+            if [[ -z "$WEB_REPO_TOKEN" ]]; then
+              echo "ERROR: WEB_REPO_TOKEN secret is required to clone 3d_ski_resort_map_web for a private Firebase build." >&2
+              exit 1
+            fi
+            echo "Private Firebase mode enabled; cloning and building 3d_ski_resort_map_web..."
+            rm -rf ../3d_ski_resort_map_web
+            git clone "https://x-access-token:${WEB_REPO_TOKEN}@github.com/cheanlee0321/3d_ski_resort_map_web.git" ../3d_ski_resort_map_web
+            (cd ../3d_ski_resort_map_web && npm ci && VITE_FIREBASE_RTDB_URL="$PRIVATE_FIREBASE_RTDB_URL" npm run build)
+            python3 scripts/sync_web_assets.py --mode thin --web-root ../3d_ski_resort_map_web
+            /usr/libexec/PlistBuddy -c "Set :DEFAULT_FIREBASE_RTDB_URL $PRIVATE_FIREBASE_RTDB_URL" SkiResort3D/Info.plist 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :DEFAULT_FIREBASE_RTDB_URL string $PRIVATE_FIREBASE_RTDB_URL" SkiResort3D/Info.plist
+          elif [[ ! -f "SkiResort3D/Resources/WebAssets/index.html" ]]; then
             if [[ -n "$WEB_REPO_TOKEN" ]]; then
               echo "WebAssets not present in repo; checking out 3d_ski_resort_map_web..."
               git clone "https://x-access-token:${WEB_REPO_TOKEN}@github.com/cheanlee0321/3d_ski_resort_map_web.git" ../3d_ski_resort_map_web
@@ -95,6 +123,9 @@ jobs:
         run: |
           chmod +x scripts/build_ios.sh
           ARGS=(--signing-mode "${{ inputs.signing_mode }}")
+          if [[ -n "${{ inputs.release_repo }}" ]]; then
+            ARGS+=(--release-repo "${{ inputs.release_repo }}")
+          fi
           if [[ "${{ inputs.run_tests }}" == "true" ]]; then
             ARGS+=(--test)
           fi
@@ -107,6 +138,7 @@ jobs:
           ./scripts/build_ios.sh "${ARGS[@]}"
 
       - name: Upload build artifacts
+        if: ${{ !inputs.use_private_firebase }}
         uses: actions/upload-artifact@v4
         with:
           name: SkiResort3D-iOS-${{ inputs.signing_mode }}
@@ -118,13 +150,13 @@ jobs:
         if: ${{ inputs.publish_release }}
         working-directory: 3d_ski_resort_map_ios
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
-          RELEASE_REPO: cheanlee0321/3d_ski_resort_map_ios-releases
+          GH_TOKEN: ${{ secrets.PRIVATE_RELEASE_REPO_TOKEN || secrets.RELEASE_REPO_TOKEN }}
+          RELEASE_REPO: ${{ inputs.release_repo || 'cheanlee0321/3d_ski_resort_map_ios-releases' }}
           SIGNING_MODE: ${{ inputs.signing_mode }}
           CUSTOM_NOTES: ${{ inputs.release_notes }}
         run: |
           if [[ -z "$GH_TOKEN" ]]; then
-            echo "ERROR: RELEASE_REPO_TOKEN secret is required to publish releases." >&2
+            echo "ERROR: RELEASE_REPO_TOKEN (or PRIVATE_RELEASE_REPO_TOKEN) secret is required to publish releases." >&2
             exit 1
           fi
           TAG="$(python3 -c 'import json; print(json.load(open("build/ios_version.json"))["tag"])')"
@@ -137,8 +169,15 @@ jobs:
           if [[ -n "$CUSTOM_NOTES" ]]; then
             NOTES="${NOTES}\n\n### Release Notes\n${CUSTOM_NOTES}"
           fi
-          gh release create "$TAG" "$IPA_FILE" build/ios_version.json \
-            --repo "$RELEASE_REPO" \
-            --title "SkiResort3D iOS ${TAG} (${SIGNING_MODE})" \
-            --notes "$(printf '%b' "$NOTES")" \
-            --latest
+          if gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists on ${RELEASE_REPO}; uploading iOS assets with --clobber..."
+            gh release upload "$TAG" "$IPA_FILE" build/ios_version.json \
+              --repo "$RELEASE_REPO" \
+              --clobber
+          else
+            gh release create "$TAG" "$IPA_FILE" build/ios_version.json \
+              --repo "$RELEASE_REPO" \
+              --title "SkiResort3D iOS ${TAG} (${SIGNING_MODE})" \
+              --notes "$(printf '%b' "$NOTES")" \
+              --latest
+          fi
