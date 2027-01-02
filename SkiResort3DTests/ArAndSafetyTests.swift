@@ -47,7 +47,7 @@ final class ArAndSafetyTests: XCTestCase {
         let p2 = ArPeak(id: "p2", nameZh: "峰B", nameJa: "峰B", nameEn: "Peak B", lat: 42.955, lon: 140.700, elevationM: 1610)
         let projected = ArPeakMath.projectPeaks(peaks: [p1, p2], pose: pose)
         XCTAssertEqual(projected.count, 2)
-        XCTAssertGreaterThanOrEqual(abs(projected[0].screenY - projected[1].screenY), 0.04)
+        XCTAssertGreaterThanOrEqual(abs(projected[0].labelY - projected[1].labelY), 0.04)
     }
 
     func testSosMessageBuilderHandlesNonFiniteCoordinatesWithoutTrapping() {

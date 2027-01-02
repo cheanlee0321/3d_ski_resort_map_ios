@@ -120,8 +120,13 @@ final class ZipAndUpdateTests: XCTestCase {
 
         // 2. Non-zero mismatched CRC-32 must fail extraction
         var badCrc = rawZip
-        // Patch local header CRC (offset 14) and CD header CRC to 0x12345678
+        // Patch local header CRC (offset 14) and CD header CRC (cdOffset + 16) to 0x12345678
+        let cdOffset = 30 + Data("slice/ok.txt".utf8).count + Data("powder".utf8).count
         badCrc[14] = 0x78; badCrc[15] = 0x56; badCrc[16] = 0x34; badCrc[17] = 0x12
+        badCrc[cdOffset + 16] = 0x78
+        badCrc[cdOffset + 17] = 0x56
+        badCrc[cdOffset + 18] = 0x34
+        badCrc[cdOffset + 19] = 0x12
         let dest2 = FileManager.default.temporaryDirectory.appendingPathComponent("zip-crc-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dest2) }
         XCTAssertThrowsError(try ZipExtractor.extract(data: badCrc, to: dest2))
