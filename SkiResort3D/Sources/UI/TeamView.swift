@@ -117,6 +117,30 @@ struct TeamView: View {
                         }
 
                         if viewModel.isFirebaseTeamConfigured {
+                            HStack(spacing: 8) {
+                                Text("Interval")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(FirebaseRestTeamClient.intervalOptionsSec, id: \.self) { sec in
+                                            let isSelected = viewModel.settingsStore.settings.teamLocationIntervalSec == sec
+                                            Button {
+                                                viewModel.setTeamLocationInterval(sec: sec)
+                                            } label: {
+                                                Text("\(sec)s")
+                                                    .font(.caption.weight(isSelected ? .bold : .medium))
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 5)
+                                                    .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
+                                                    .foregroundColor(isSelected ? .white : .primary)
+                                                    .clipShape(Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
                             if let syncErr = viewModel.firebaseSyncError {
                                 Text(syncErr)
                                     .font(.caption)

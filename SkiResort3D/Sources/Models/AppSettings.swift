@@ -24,6 +24,7 @@ struct AppSettings: Codable, Equatable {
     var skippedUpdateBuildNumber: Int = 0
     var firebaseDatabaseURL: String = ""
     var firebaseAuthToken: String = ""
+    var teamLocationIntervalSec: Int = FirebaseRestTeamClient.defaultIntervalSec
 
     init(
         language: AppLanguage = .system,
@@ -33,7 +34,8 @@ struct AppSettings: Codable, Equatable {
         lastUpdateCheckAtMs: Int64 = 0,
         skippedUpdateBuildNumber: Int = 0,
         firebaseDatabaseURL: String = "",
-        firebaseAuthToken: String = ""
+        firebaseAuthToken: String = "",
+        teamLocationIntervalSec: Int = FirebaseRestTeamClient.defaultIntervalSec
     ) {
         self.language = language
         self.unitSystem = unitSystem
@@ -43,6 +45,7 @@ struct AppSettings: Codable, Equatable {
         self.skippedUpdateBuildNumber = skippedUpdateBuildNumber
         self.firebaseDatabaseURL = firebaseDatabaseURL
         self.firebaseAuthToken = firebaseAuthToken
+        self.teamLocationIntervalSec = FirebaseRestTeamClient.sanitizeIntervalSec(teamLocationIntervalSec)
     }
 
     init(from decoder: Decoder) throws {
@@ -55,6 +58,8 @@ struct AppSettings: Codable, Equatable {
         self.skippedUpdateBuildNumber = try c.decodeIfPresent(Int.self, forKey: .skippedUpdateBuildNumber) ?? 0
         self.firebaseDatabaseURL = try c.decodeIfPresent(String.self, forKey: .firebaseDatabaseURL) ?? ""
         self.firebaseAuthToken = try c.decodeIfPresent(String.self, forKey: .firebaseAuthToken) ?? ""
+        let rawInterval = try c.decodeIfPresent(Int.self, forKey: .teamLocationIntervalSec) ?? FirebaseRestTeamClient.defaultIntervalSec
+        self.teamLocationIntervalSec = FirebaseRestTeamClient.sanitizeIntervalSec(rawInterval)
     }
 }
 

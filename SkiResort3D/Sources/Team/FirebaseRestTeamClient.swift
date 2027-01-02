@@ -28,6 +28,44 @@ enum FirebaseRestError: Error, LocalizedError {
 
 /// Zero-dependency Firebase Realtime Database REST client for cross-platform iOS <-> Android live team locations.
 final class FirebaseRestTeamClient {
+    static let defaultIntervalSec: Int = 15
+    static let minIntervalSec: Int = 1
+    static let maxIntervalSec: Int = 30
+    static let intervalOptionsSec: [Int] = [1, 3, 5, 15, 30]
+    static let minDisplacementMeters: Double = 10.0
+    static let heartbeatIntervalMs: Int64 = 60_000
+
+    static func sanitizeIntervalSec(_ raw: Int) -> Int {
+        min(max(raw, minIntervalSec), maxIntervalSec)
+    }
+
+    static func shouldPublishLocation(
+        lastLat: Double?,
+        lastLon: Double?,
+        lastPublishedAtMs: Int64?,
+        nextLat: Double,
+        nextLon: Double,
+        nowMs: Int64,
+        minDisplacementMeters: Double = minDisplacementMeters,
+        heartbeatIntervalMs: Int64 = heartbeatIntervalMs
+    ) -> Bool {
+        guard nextLat.isFinite && nextLon.isFinite else { return false }
+        guard let lastLat, let lastLon, let lastPublishedAtMs, lastPublishedAtMs > 0,
+              lastLat.isFinite && lastLon.isFinite else {
+            return true
+        }
+        if nowMs - lastPublishedAtMs >= heartbeatIntervalMs {
+            return true
+        }
+        let distanceMeters = GeoUtils.haversineDistanceMeters(
+            lat1: lastLat,
+            lon1: lastLon,
+            lat2: nextLat,
+            lon2: nextLon
+        )
+        return distanceMeters >= minDisplacementMeters
+    }
+
     private static let safeIdPattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{1,64}$")
     private let session: URLSession
 

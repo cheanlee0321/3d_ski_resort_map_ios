@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct SkiResort3DApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var viewModel = MainViewModel()
     @State private var showLaunchSplash = true
 
@@ -19,6 +20,9 @@ struct SkiResort3DApp: App {
                     }
                     .zIndex(100)
                 }
+            }
+            .onChange(of: scenePhase) { newPhase in
+                viewModel.setAppForegroundActive(newPhase != .background)
             }
         }
     }

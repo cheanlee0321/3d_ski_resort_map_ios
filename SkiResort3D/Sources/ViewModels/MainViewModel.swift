@@ -83,6 +83,8 @@ final class MainViewModel: ObservableObject {
     private var firebaseSyncTask: Task<Void, Never>?
     private var resolvedFirebaseTeamIds: [String: String] = [:]
     private var lastFirebaseConfigKey: String = ""
+    private var isAppInForeground: Bool = true
+    private var lastPublishedFirebaseLocation: (teamId: String, lat: Double, lon: Double, atMs: Int64)?
     private let myFirebaseUid: String = {
         let key = "skiresort3d.ios.teamUid.v1"
         if let existing = UserDefaults.standard.string(forKey: key), !existing.isEmpty {
@@ -144,6 +146,7 @@ final class MainViewModel: ObservableObject {
                 self.firebaseSyncTask?.cancel()
                 self.firebaseSyncTask = nil
                 self.resolvedFirebaseTeamIds.removeAll()
+                self.lastPublishedFirebaseLocation = nil
                 self.remoteFirebasePeers = []
                 self.firebaseSyncError = nil
                 if !trimmedURL.isEmpty, let roomCode = self.teamBackend.activeRoom?.inviteCode {
@@ -877,10 +880,28 @@ final class MainViewModel: ObservableObject {
         webViewPool.pushTeammates(list)
     }
 
+    func setTeamLocationInterval(sec: Int) {
+        let clamped = FirebaseRestTeamClient.sanitizeIntervalSec(sec)
+        guard settingsStore.settings.teamLocationIntervalSec != clamped else { return }
+        settingsStore.settings.teamLocationIntervalSec = clamped
+        if firebaseSyncTask != nil, let roomCode = teamBackend.activeRoom?.inviteCode {
+            startFirebaseSyncIfConfigured(teamId: roomCode)
+        }
+    }
+
+    func setAppForegroundActive(_ active: Bool) {
+        guard isAppInForeground != active else { return }
+        isAppInForeground = active
+        if active, isFirebaseTeamConfigured, let roomCode = teamBackend.activeRoom?.inviteCode {
+            startFirebaseSyncIfConfigured(teamId: roomCode)
+        }
+    }
+
     private func stopSyncAndClearFirebaseLocation(for roomCode: String) {
         let prevTask = firebaseSyncTask
         firebaseSyncTask?.cancel()
         firebaseSyncTask = nil
+        lastPublishedFirebaseLocation = nil
         let dbURL = settingsStore.settings.firebaseDatabaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dbURL.isEmpty else { return }
         let token = settingsStore.settings.firebaseAuthToken
@@ -951,6 +972,7 @@ final class MainViewModel: ObservableObject {
         } else {
             firebaseSyncTask?.cancel()
             firebaseSyncTask = nil
+            lastPublishedFirebaseLocation = nil
         }
         teamBackend.leaveRoom()
         if let nextRoom = teamBackend.activeRoom {
@@ -980,38 +1002,56 @@ final class MainViewModel: ObservableObject {
             }
             while !Task.isCancelled {
                 if let loc = self.locationManager.userLocation {
-                    let payload = FirebaseLiveLocation(
-                        uid: uid,
-                        displayName: "iOS",
-                        colorHex: "#00B4D8",
-                        lat: loc.lat,
-                        lon: loc.lon,
-                        ele: loc.ele,
-                        headingDeg: loc.heading,
-                        speedMps: nil,
-                        updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+                    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                    let last = self.lastPublishedFirebaseLocation.flatMap { $0.teamId == rtdbTeamId ? $0 : nil }
+                    let shouldSend = FirebaseRestTeamClient.shouldPublishLocation(
+                        lastLat: last?.lat,
+                        lastLon: last?.lon,
+                        lastPublishedAtMs: last?.atMs,
+                        nextLat: loc.lat,
+                        nextLon: loc.lon,
+                        nowMs: nowMs
                     )
+                    if shouldSend {
+                        let payload = FirebaseLiveLocation(
+                            uid: uid,
+                            displayName: "iOS",
+                            colorHex: "#00B4D8",
+                            lat: loc.lat,
+                            lon: loc.lon,
+                            ele: loc.ele,
+                            headingDeg: loc.heading,
+                            speedMps: nil,
+                            updatedAtMs: nowMs
+                        )
+                        do {
+                            try await self.firebaseTeamClient.putMyLocation(baseURL: dbURL, teamId: rtdbTeamId, location: payload, authToken: authToken)
+                            if !Task.isCancelled {
+                                self.lastPublishedFirebaseLocation = (teamId: rtdbTeamId, lat: loc.lat, lon: loc.lon, atMs: nowMs)
+                            }
+                        } catch {
+                            if !Task.isCancelled {
+                                self.firebaseSyncError = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+                if self.isAppInForeground {
                     do {
-                        try await self.firebaseTeamClient.putMyLocation(baseURL: dbURL, teamId: rtdbTeamId, location: payload, authToken: authToken)
+                        let remote = try await self.firebaseTeamClient.fetchLocations(baseURL: dbURL, teamId: rtdbTeamId, authToken: authToken)
+                        if !Task.isCancelled {
+                            self.remoteFirebasePeers = remote.filter { $0.uid != uid }
+                            self.firebaseSyncError = nil
+                            self.pushUnifiedTeammates()
+                        }
                     } catch {
                         if !Task.isCancelled {
                             self.firebaseSyncError = error.localizedDescription
                         }
                     }
                 }
-                do {
-                    let remote = try await self.firebaseTeamClient.fetchLocations(baseURL: dbURL, teamId: rtdbTeamId, authToken: authToken)
-                    if !Task.isCancelled {
-                        self.remoteFirebasePeers = remote.filter { $0.uid != uid }
-                        self.firebaseSyncError = nil
-                        self.pushUnifiedTeammates()
-                    }
-                } catch {
-                    if !Task.isCancelled {
-                        self.firebaseSyncError = error.localizedDescription
-                    }
-                }
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                let sleepSec = UInt64(FirebaseRestTeamClient.sanitizeIntervalSec(self.settingsStore.settings.teamLocationIntervalSec))
+                try? await Task.sleep(nanoseconds: sleepSec * 1_000_000_000)
             }
         }
     }

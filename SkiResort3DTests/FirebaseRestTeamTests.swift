@@ -99,4 +99,72 @@ final class FirebaseRestTeamTests: XCTestCase {
         )
         XCTAssertEqual(directTeamId, "team_abc123")
     }
+
+    func testLocationPublishPolicyAndSettingsDefault() throws {
+        XCTAssertEqual(FirebaseRestTeamClient.defaultIntervalSec, 15)
+        XCTAssertEqual(FirebaseRestTeamClient.intervalOptionsSec, [1, 3, 5, 15, 30])
+        XCTAssertEqual(FirebaseRestTeamClient.sanitizeIntervalSec(0), 1)
+        XCTAssertEqual(FirebaseRestTeamClient.sanitizeIntervalSec(1), 1)
+        XCTAssertEqual(FirebaseRestTeamClient.sanitizeIntervalSec(15), 15)
+        XCTAssertEqual(FirebaseRestTeamClient.sanitizeIntervalSec(30), 30)
+        XCTAssertEqual(FirebaseRestTeamClient.sanitizeIntervalSec(99), 30)
+
+        let baseLat = 42.8620
+        let baseLon = 140.6990
+        let baseTs: Int64 = 1_700_000_000_000
+
+        // First fix publishes
+        XCTAssertTrue(FirebaseRestTeamClient.shouldPublishLocation(
+            lastLat: nil,
+            lastLon: nil,
+            lastPublishedAtMs: nil,
+            nextLat: baseLat,
+            nextLon: baseLon,
+            nowMs: baseTs
+        ))
+
+        // ~3m within < 60s skips
+        XCTAssertFalse(FirebaseRestTeamClient.shouldPublishLocation(
+            lastLat: baseLat,
+            lastLon: baseLon,
+            lastPublishedAtMs: baseTs,
+            nextLat: baseLat + 0.00003,
+            nextLon: baseLon,
+            nowMs: baseTs + 15_000
+        ))
+
+        // ~15m within < 60s publishes
+        XCTAssertTrue(FirebaseRestTeamClient.shouldPublishLocation(
+            lastLat: baseLat,
+            lastLon: baseLon,
+            lastPublishedAtMs: baseTs,
+            nextLat: baseLat + 0.00014,
+            nextLon: baseLon,
+            nowMs: baseTs + 15_000
+        ))
+
+        // Stationary at >= 60s heartbeat publishes
+        XCTAssertTrue(FirebaseRestTeamClient.shouldPublishLocation(
+            lastLat: baseLat,
+            lastLon: baseLon,
+            lastPublishedAtMs: baseTs,
+            nextLat: baseLat + 0.00002,
+            nextLon: baseLon,
+            nowMs: baseTs + 60_000
+        ))
+
+        // Non-finite coordinate skips
+        XCTAssertFalse(FirebaseRestTeamClient.shouldPublishLocation(
+            lastLat: baseLat,
+            lastLon: baseLon,
+            lastPublishedAtMs: baseTs,
+            nextLat: .nan,
+            nextLon: baseLon,
+            nowMs: baseTs + 120_000
+        ))
+
+        // Legacy AppSettings JSON without teamLocationIntervalSec defaults to 15s
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(decoded.teamLocationIntervalSec, 15)
+    }
 }
