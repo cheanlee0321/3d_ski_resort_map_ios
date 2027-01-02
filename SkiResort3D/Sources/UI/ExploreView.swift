@@ -22,7 +22,7 @@ struct ExploreView: View {
                         viewModel.selectedTab = .resorts
                     },
                     onCloseReplay: {
-                        viewModel.webViewPool.pushReplay(nil)
+                        viewModel.webViewPool.pushReplay(nil, slot: .explore)
                         viewModel.webViewPool.pushMultiReplay(nil)
                     },
                     onOpenWatch: {

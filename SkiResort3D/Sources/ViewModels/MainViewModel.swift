@@ -59,6 +59,7 @@ final class MainViewModel: ObservableObject {
     @Published var showUpdateAlert = false
     @Published var updateStatusMessage: String?
     @Published var importErrorMessage: String?
+    @Published var recordsStatusMessage: String?
     @Published var showReliveMediaPicker = false
     @Published var shareExportItems: [URL]?
     @Published private(set) var remoteFirebasePeers: [FirebaseLiveLocation] = []
@@ -378,17 +379,144 @@ final class MainViewModel: ObservableObject {
     func importTrackFile(url: URL) {
         Task {
             do {
-                let imported = try TrackFileImporter.importFile(at: url, activityType: settingsStore.settings.defaultActivityType.rawValue)
-                await database.upsertTrack(imported.track)
+                let imported = try TrackFileImporter.importFile(
+                    at: url,
+                    activityType: settingsStore.settings.defaultActivityType.rawValue,
+                    resorts: catalog.resorts
+                )
+                var track = imported.track
+                if track.locationLabel == nil || track.regionName == nil {
+                    let resolved = await RecordLocationResolver.resolveWithGeocoder(
+                        coords: imported.points.map { ($0.lat, $0.lon) },
+                        resorts: catalog.resorts,
+                        categoryHint: track.category,
+                        resortIdHint: track.resortId,
+                        regionNameHint: track.regionName,
+                        locationLabelHint: track.locationLabel
+                    )
+                    track.category = resolved.category
+                    track.resortId = resolved.resortId
+                    track.regionName = resolved.regionName
+                    track.locationLabel = resolved.locationLabel
+                }
+                await database.upsertTrack(track)
                 for pt in imported.points {
                     await database.insertPoint(pt)
                 }
-                await database.replaceSegments(trackId: imported.track.id, segments: imported.segments)
+                await database.replaceSegments(trackId: track.id, segments: imported.segments)
                 await loadTracks()
             } catch {
                 importErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    func updateTrackMeta(trackId: String, result: RecordMetaEditResult) async {
+        await database.updateTrackMeta(
+            id: trackId,
+            title: result.title.isEmpty ? (savedTracks.first(where: { $0.id == trackId })?.title ?? "Track") : result.title,
+            category: result.category,
+            resortId: result.resortId,
+            regionName: result.regionName,
+            locationLabel: result.locationLabel,
+            notes: result.notes
+        )
+        await loadTracks()
+    }
+
+    func toggleTrackStar(_ track: TrackRecord) async {
+        await database.setTrackStarred(id: track.id, isStarred: !track.isStarred)
+        await loadTracks()
+    }
+
+    func switchTrackActivityType(trackId: String, newType: String) async {
+        guard var track = savedTracks.first(where: { $0.id == trackId }) else { return }
+        track.activityType = newType
+        let points = await database.fetchPoints(trackId: trackId)
+        let demGrid = track.resortId.flatMap { ResortDemGrid.load(resortId: $0, repository: packRepository) }
+        let computed = TrackStatsCalculator.compute(track: track, points: points, demGrid: demGrid)
+        await database.upsertTrack(computed.updatedTrack)
+        await database.replaceSegments(trackId: trackId, segments: computed.segments)
+        await loadTracks()
+    }
+
+    func batchUpdateTracks(ids: Set<String>, result: RecordMetaEditResult) async {
+        let list = Array(ids)
+        guard !list.isEmpty else { return }
+        await database.batchUpdateTracksOrganization(
+            ids: list,
+            category: result.category,
+            resortId: result.resortId,
+            regionName: result.regionName,
+            locationLabel: result.locationLabel
+        )
+        await loadTracks()
+        recordsStatusMessage = strings.batchUpdatedToast(list.count)
+    }
+
+    func batchDeleteTracks(ids: Set<String>) async {
+        let list = Array(ids)
+        guard !list.isEmpty else { return }
+        await database.deleteTracks(ids: list)
+        await loadTracks()
+        recordsStatusMessage = strings.batchDeletedToast(list.count)
+    }
+
+    func exportTracksZip(ids: Set<String>) async {
+        let list = savedTracks.filter { ids.contains($0.id) }
+        guard !list.isEmpty else { return }
+        var items: [(TrackRecord, [TrackPoint])] = []
+        items.reserveCapacity(list.count)
+        for track in list {
+            let pts = await database.fetchPoints(trackId: track.id)
+            items.append((track, pts))
+        }
+        do {
+            let url = try GpxBatchZipExporter.writeTracksZipFile(items: items)
+            shareExportItems = [url]
+            recordsStatusMessage = strings.zipExportedToast(items.count)
+        } catch {
+            recordsStatusMessage = strings.zipExportFailedToast
+        }
+    }
+
+    func autoClassifyAllTracks() async {
+        let all = await database.fetchTracks()
+        var updatedCount = 0
+        for var track in all {
+            let needsUpdate = (track.locationLabel?.isEmpty ?? true)
+                || (track.regionName?.isEmpty ?? true)
+                || (track.resortId != nil && track.category != RecordCategory.resort3d)
+            guard needsUpdate else { continue }
+            let pts = await database.fetchPoints(trackId: track.id)
+            guard !pts.isEmpty || track.resortId != nil else { continue }
+            let explicitExploreHint: String? = (
+                track.category == RecordCategory.explore
+                    && track.resortId == nil
+                    && ((track.locationLabel?.isEmpty == false) || (track.regionName?.isEmpty == false))
+            ) ? RecordCategory.explore : nil
+            let resolved = await RecordLocationResolver.resolveWithGeocoder(
+                coords: pts.map { ($0.lat, $0.lon) },
+                resorts: catalog.resorts,
+                categoryHint: explicitExploreHint,
+                resortIdHint: track.resortId,
+                regionNameHint: track.regionName,
+                locationLabelHint: track.locationLabel
+            )
+            if resolved.category != track.category
+                || resolved.resortId != track.resortId
+                || resolved.regionName != track.regionName
+                || resolved.locationLabel != track.locationLabel {
+                track.category = resolved.category
+                track.resortId = resolved.resortId
+                track.regionName = resolved.regionName
+                track.locationLabel = resolved.locationLabel
+                await database.upsertTrack(track)
+                updatedCount += 1
+            }
+        }
+        await loadTracks()
+        recordsStatusMessage = strings.autoClassifiedToast(updatedCount)
     }
 
     // MARK: - Routes & Ski Plan
@@ -400,6 +528,159 @@ final class MainViewModel: ObservableObject {
     func deleteRoute(id: String) async {
         await database.deleteRoute(id: id)
         await loadRoutes()
+    }
+
+    func importRouteFile(url: URL) {
+        Task {
+            do {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                let data = try Data(contentsOf: url)
+                let fallbackTitle = url.deletingPathExtension().lastPathComponent
+                let parsed = RouteGpxSerializer.parseGpxRoute(data: data)
+                guard parsed.waypoints.count >= 2 else {
+                    throw TrackImportError.noPointsFound
+                }
+                let resolved = await RecordLocationResolver.resolveWithGeocoder(
+                    coords: parsed.waypoints.map { ($0.lat, $0.lon) },
+                    resorts: catalog.resorts,
+                    categoryHint: parsed.categoryHint,
+                    resortIdHint: parsed.resortIdHint,
+                    regionNameHint: parsed.regionNameHint,
+                    locationLabelHint: parsed.locationLabelHint
+                )
+                let activity = parsed.activityTypeHint ?? (resolved.category == RecordCategory.resort3d ? "ski" : "hike")
+                let metrics = NavigationEngine.estimateRouteMetrics(waypoints: parsed.waypoints, activityType: activity)
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                let titleText = (parsed.title?.isEmpty == false ? parsed.title! : fallbackTitle)
+                let route = RouteRecord(
+                    id: UUID().uuidString,
+                    title: titleText.isEmpty ? "Imported Route" : titleText,
+                    activityType: activity,
+                    resortId: resolved.resortId,
+                    waypointsJson: RouteRecord.encodeWaypoints(parsed.waypoints),
+                    totalDistance3dM: metrics.totalDistance3dM,
+                    ascentM: metrics.ascentM,
+                    descentM: metrics.descentM,
+                    verticalDropM: metrics.verticalDropM,
+                    estimatedDurationSec: metrics.estimatedDurationSec,
+                    createdAtMs: nowMs,
+                    updatedAtMs: nowMs,
+                    category: resolved.category,
+                    regionName: resolved.regionName,
+                    locationLabel: resolved.locationLabel,
+                    notes: parsed.notesHint,
+                    isStarred: parsed.isStarredHint
+                )
+                await database.upsertRoute(route)
+                await loadRoutes()
+            } catch {
+                importErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func updateRouteMeta(routeId: String, result: RecordMetaEditResult) async {
+        await database.updateRouteMeta(
+            id: routeId,
+            title: result.title.isEmpty ? (savedRoutes.first(where: { $0.id == routeId })?.title ?? "Route") : result.title,
+            category: result.category,
+            resortId: result.resortId,
+            regionName: result.regionName,
+            locationLabel: result.locationLabel,
+            notes: result.notes
+        )
+        await loadRoutes()
+    }
+
+    func toggleRouteStar(_ route: RouteRecord) async {
+        await database.setRouteStarred(id: route.id, isStarred: !route.isStarred)
+        await loadRoutes()
+    }
+
+    func batchUpdateRoutes(ids: Set<String>, result: RecordMetaEditResult) async {
+        let list = Array(ids)
+        guard !list.isEmpty else { return }
+        await database.batchUpdateRoutesOrganization(
+            ids: list,
+            category: result.category,
+            resortId: result.resortId,
+            regionName: result.regionName,
+            locationLabel: result.locationLabel
+        )
+        await loadRoutes()
+        recordsStatusMessage = strings.batchUpdatedToast(list.count)
+    }
+
+    func batchDeleteRoutes(ids: Set<String>) async {
+        let list = Array(ids)
+        guard !list.isEmpty else { return }
+        await database.deleteRoutes(ids: list)
+        if let activeRouteId = navigationState.route?.id, ids.contains(activeRouteId) {
+            stopNavigation()
+        }
+        await loadRoutes()
+        recordsStatusMessage = strings.batchDeletedToast(list.count)
+    }
+
+    func exportRoutesZip(ids: Set<String>) async {
+        let list = savedRoutes.filter { ids.contains($0.id) }
+        guard !list.isEmpty else { return }
+        let items = list.map { ($0, $0.waypoints) }
+        do {
+            let url = try GpxBatchZipExporter.writeRoutesZipFile(items: items)
+            shareExportItems = [url]
+            recordsStatusMessage = strings.zipExportedToast(items.count)
+        } catch {
+            recordsStatusMessage = strings.zipExportFailedToast
+        }
+    }
+
+    func exportRouteGpx(_ route: RouteRecord) {
+        if let url = try? RouteGpxSerializer.writeTemporaryFile(route: route) {
+            shareExportItems = [url]
+        } else {
+            recordsStatusMessage = strings.zipExportFailedToast
+        }
+    }
+
+    func autoClassifyAllRoutes() async {
+        let all = await database.fetchRoutes()
+        var updatedCount = 0
+        for var route in all {
+            let needsUpdate = (route.locationLabel?.isEmpty ?? true)
+                || (route.regionName?.isEmpty ?? true)
+                || (route.resortId != nil && route.category != RecordCategory.resort3d)
+            guard needsUpdate else { continue }
+            let wps = route.waypoints
+            guard !wps.isEmpty || route.resortId != nil else { continue }
+            let explicitExploreHint: String? = (
+                route.category == RecordCategory.explore
+                    && route.resortId == nil
+                    && ((route.locationLabel?.isEmpty == false) || (route.regionName?.isEmpty == false))
+            ) ? RecordCategory.explore : nil
+            let resolved = await RecordLocationResolver.resolveWithGeocoder(
+                coords: wps.map { ($0.lat, $0.lon) },
+                resorts: catalog.resorts,
+                categoryHint: explicitExploreHint,
+                resortIdHint: route.resortId,
+                regionNameHint: route.regionName,
+                locationLabelHint: route.locationLabel
+            )
+            if resolved.category != route.category
+                || resolved.resortId != route.resortId
+                || resolved.regionName != route.regionName
+                || resolved.locationLabel != route.locationLabel {
+                route.category = resolved.category
+                route.resortId = resolved.resortId
+                route.regionName = resolved.regionName
+                route.locationLabel = resolved.locationLabel
+                await database.upsertRoute(route)
+                updatedCount += 1
+            }
+        }
+        await loadRoutes()
+        recordsStatusMessage = strings.autoClassifiedToast(updatedCount)
     }
 
     @discardableResult
@@ -430,18 +711,24 @@ final class MainViewModel: ObservableObject {
         let routeTitle = (title?.isEmpty == false ? title! : nil)
             ?? activeResortSession.map { "\($0.resort.localizedName(for: settingsStore.settings.language.resolvedCode)) Plan" }
             ?? "Ski Plan"
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let activeResort = activeResortSession?.resort
         let route = RouteRecord(
             id: UUID().uuidString,
             title: routeTitle,
             activityType: "ski",
-            resortId: activeResortSession?.resort.id,
+            resortId: activeResort?.id,
             waypointsJson: RouteRecord.encodeWaypoints(skiPlanWaypoints),
             totalDistance3dM: metrics.totalDistance3dM,
             ascentM: metrics.ascentM,
             descentM: metrics.descentM,
             verticalDropM: metrics.verticalDropM,
             estimatedDurationSec: metrics.estimatedDurationSec,
-            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+            category: activeResort != nil ? RecordCategory.resort3d : RecordCategory.explore,
+            regionName: activeResort?.regionName,
+            locationLabel: activeResort?.localizedName(for: settingsStore.settings.language.resolvedCode)
         )
         Task {
             await database.upsertRoute(route)
@@ -457,7 +744,8 @@ final class MainViewModel: ObservableObject {
             navigationState = NavigationEngine.update(state: navigationState, location: loc)
         }
         syncNavOverlayToWeb()
-        if let rid = route.resortId {
+        if RecordOrganizer.effectiveCategory(route: route) == RecordCategory.resort3d,
+           let rid = route.resortId {
             openResort(id: rid, from: "nav")
         } else {
             selectedTab = .explore
@@ -748,17 +1036,21 @@ final class MainViewModel: ObservableObject {
     // MARK: - Recording & Replay
 
     func startRecording(activityType: RecordingActivityType) {
-        let resort = activeResortSession?.resort
+        let resort: ResortItem? = activeResortSession?.resort ?? nearestResort().flatMap { cand in
+            cand.distanceKm <= RecordLocationResolver.resortMatchRadiusKm ? cand.resort : nil
+        }
         locationManager.startRecording(
             activityType: activityType,
             resortId: resort?.id,
             resortTitle: resort?.localizedName(for: settingsStore.settings.language.resolvedCode),
-            powerMode: settingsStore.settings.powerMode
+            powerMode: settingsStore.settings.powerMode,
+            regionName: resort?.regionName,
+            category: resort != nil ? RecordCategory.resort3d : RecordCategory.explore
         )
     }
 
     func stopRecording() async {
-        _ = await locationManager.stopRecording()
+        _ = await locationManager.stopRecording(resorts: catalog.resorts)
         await loadTracks()
     }
 
@@ -768,14 +1060,13 @@ final class MainViewModel: ObservableObject {
         guard !points.isEmpty else { return }
         let payload = ReplayTrackPayload.build(track: track, points: points, segments: segments)
 
-        let targetResortId: String? = track.resortId ?? GeoUtils.findNearestResort(
-            lat: points[0].lat,
-            lon: points[0].lon,
-            resorts: catalog.resorts
-        )?.resort.id
-
-        if let rid = targetResortId {
+        if RecordOrganizer.effectiveCategory(track: track) == RecordCategory.resort3d,
+           let rid = track.resortId,
+           !rid.isEmpty {
             openResort(id: rid, from: "replay", replay: payload)
+        } else {
+            webViewPool.pushReplay(payload, slot: .explore)
+            selectedTab = .explore
         }
     }
 

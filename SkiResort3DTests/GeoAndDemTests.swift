@@ -45,4 +45,44 @@ final class GeoAndDemTests: XCTestCase {
         XCTAssertFalse(PackDownloadManager.isValidResortId("UPPER"))
         XCTAssertFalse(PackDownloadManager.isValidResortId(""))
     }
+
+    func testResortDemGridLoadsNestedSki3dPackV1Manifest() throws {
+        let repo = PackRepository.shared
+        let tempId = "test-dem-\(UUID().uuidString.prefix(8).lowercased())"
+        let packDir = repo.downloadedPackDir(resortId: tempId)
+        try FileManager.default.createDirectory(at: packDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: packDir) }
+
+        // Real ski3d-pack-v1 nested manifest schema: terrain.heightmap + terrain.backdrop
+        let manifest = """
+        {
+          "format": "ski3d-pack-v1",
+          "origin": { "lat": 42.862, "lon": 140.699 },
+          "terrain": {
+            "heightmap": { "url": "near.bin", "width": 2, "height": 2, "radius": 500, "scale": 0.1 },
+            "backdrop": { "heightmapUrl": "far.bin", "width": 2, "radius": 2000, "scale": 0.1 }
+          }
+        }
+        """
+        try Data(manifest.utf8).write(to: packDir.appendingPathComponent("manifest.json"))
+
+        func makeBin(_ values: [UInt16]) -> Data {
+            var d = Data()
+            for v in values {
+                d.append(UInt8(v & 0xFF))
+                d.append(UInt8((v >> 8) & 0xFF))
+            }
+            return d
+        }
+        // near: 800m everywhere; far: 600m everywhere
+        try makeBin([8000, 8000, 8000, 8000]).write(to: packDir.appendingPathComponent("near.bin"))
+        try makeBin([6000, 6000, 6000, 6000]).write(to: packDir.appendingPathComponent("far.bin"))
+
+        let grid = ResortDemGrid.load(resortId: tempId, repository: repo)
+        XCTAssertNotNil(grid, "ResortDemGrid.load must parse nested ski3d-pack-v1 terrain.heightmap/backdrop schema")
+        XCTAssertNotNil(grid?.far)
+        XCTAssertEqual(grid?.sampleElevationMeters(lat: 42.862, lon: 140.699) ?? -1, 800.0, accuracy: 0.5)
+        // ~1km north of origin -> outside near (500m radius), inside far (2000m radius)
+        XCTAssertEqual(grid?.sampleElevationMeters(lat: 42.871, lon: 140.699) ?? -1, 600.0, accuracy: 0.5)
+    }
 }

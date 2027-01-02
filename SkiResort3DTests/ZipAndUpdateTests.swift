@@ -94,5 +94,42 @@ final class ZipAndUpdateTests: XCTestCase {
         XCTAssertFalse(AppUpdateManager.isUpdateAvailable(remote: parsed, currentBuildNumber: 3))
         XCTAssertTrue(AppUpdateManager.isTrustedURL(parsed.ipaUrl))
         XCTAssertFalse(AppUpdateManager.isTrustedURL("https://evil.example.com/app.ipa"))
+        // Regression: path traversal under trusted prefix must be rejected after URL standardization
+        XCTAssertFalse(
+            AppUpdateManager.isTrustedURL(
+                "https://github.com/cheanlee0321/3d_ski_resort_map_ios-releases/../../evil/repo/bad.ipa"
+            )
+        )
+    }
+
+    func testZipExtractorHandlesSlicedDataCrcMismatchRootOverwriteAndFakeEocd() throws {
+        // 1. Sliced Data with non-zero startIndex must not crash
+        let rawZip = buildSingleEntryStoredZip(entryName: "slice/ok.txt", content: Data("powder".utf8))
+        var prefixed = Data(repeating: 0xAA, count: 16)
+        prefixed.append(rawZip)
+        let sliced = prefixed.subdata(in: 16..<prefixed.count)
+        let sliceView = prefixed[16...]
+        XCTAssertEqual(sliceView.startIndex, 16)
+
+        let dest1 = FileManager.default.temporaryDirectory.appendingPathComponent("zip-slice-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dest1) }
+        try ZipExtractor.extract(data: sliceView, to: dest1)
+        let text = try String(contentsOf: dest1.appendingPathComponent("slice/ok.txt"), encoding: .utf8)
+        XCTAssertEqual(text, "powder")
+        _ = sliced
+
+        // 2. Non-zero mismatched CRC-32 must fail extraction
+        var badCrc = rawZip
+        // Patch local header CRC (offset 14) and CD header CRC to 0x12345678
+        badCrc[14] = 0x78; badCrc[15] = 0x56; badCrc[16] = 0x34; badCrc[17] = 0x12
+        let dest2 = FileManager.default.temporaryDirectory.appendingPathComponent("zip-crc-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dest2) }
+        XCTAssertThrowsError(try ZipExtractor.extract(data: badCrc, to: dest2))
+
+        // 3. File entry resolving to destination root (".") must be rejected
+        let rootZip = buildSingleEntryStoredZip(entryName: ".", content: Data("evil".utf8))
+        let dest3 = FileManager.default.temporaryDirectory.appendingPathComponent("zip-root-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dest3) }
+        XCTAssertThrowsError(try ZipExtractor.extract(data: rootZip, to: dest3))
     }
 }

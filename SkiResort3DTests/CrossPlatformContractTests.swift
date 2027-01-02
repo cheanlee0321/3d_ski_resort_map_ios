@@ -94,4 +94,18 @@ final class CrossPlatformContractTests: XCTestCase {
             XCTAssertTrue(bcIds.contains(expected), "Missing BC resort \(expected)")
         }
     }
+
+    func testAppSettingsAndRouteWaypointDecodePartialLegacyJson() throws {
+        // Older persisted AppSettings missing newer keys must still decode with defaults
+        let emptySettings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(emptySettings.language, AppSettings().language)
+        let partialSettings = try JSONDecoder().decode(AppSettings.self, from: Data("{\"language\":\"ja\"}".utf8))
+        XCTAssertEqual(partialSettings.language, .ja)
+
+        // Web-originated RouteWaypoint omitting id and ele must decode without dropping the ski plan
+        let partialWps = try JSONDecoder().decode([RouteWaypoint].self, from: Data("[{\"lat\":42.86,\"lon\":140.70}]".utf8))
+        XCTAssertEqual(partialWps.count, 1)
+        XCTAssertFalse(partialWps[0].id.isEmpty)
+        XCTAssertEqual(partialWps[0].ele, 0.0, accuracy: 0.001)
+    }
 }

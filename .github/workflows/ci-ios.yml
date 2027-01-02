@@ -1,0 +1,53 @@
+name: iOS Regression CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-ios:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout iOS repo
+        uses: actions/checkout@v4
+
+      - name: Run iOS static & contract verifier
+        run: python3 scripts/verify_ios_contracts.py
+
+      - name: Ensure placeholder WebAssets for simulator tests
+        run: |
+          mkdir -p SkiResort3D/Resources/WebAssets SkiResort3D/Resources/Catalog
+          if [[ ! -f SkiResort3D/Resources/WebAssets/index.html ]]; then
+            echo '<!doctype html><html><head><meta charset="utf-8"></head><body>SkiResort3D CI</body></html>' > SkiResort3D/Resources/WebAssets/index.html
+          fi
+          if [[ ! -f SkiResort3D/Resources/Catalog/ios_resorts_catalog.json ]]; then
+            echo '{"schemaVersion":1,"packBundleMode":"thin","totalResorts":0,"bundledPacks":0,"prefectures":[],"resorts":[]}' > SkiResort3D/Resources/Catalog/ios_resorts_catalog.json
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Run XCTest suite on iOS Simulator
+        run: |
+          DEST="$(xcrun simctl list devices available | grep -m1 -E 'iPhone 16|iPhone 15|iPhone 14|iPhone' | sed -E 's/.*\(([0-9A-F-]+)\).*/id=\1/' || true)"
+          if [[ -z "$DEST" ]]; then
+            echo "ERROR: No available iPhone simulator found" >&2
+            exit 1
+          fi
+          xcodebuild test \
+            -project SkiResort3D.xcodeproj \
+            -scheme SkiResort3D \
+            -destination "platform=iOS Simulator,${DEST}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            ENABLE_DEBUG_DYLIB=NO

@@ -125,4 +125,46 @@ final class BleAndTeamTests: XCTestCase {
         XCTAssertEqual(firstPt?[1] ?? 0, 36.702, accuracy: 0.01)
         XCTAssertEqual(firstPt?[2] ?? 0, 137.832, accuracy: 0.01)
     }
+
+    func testSafetyRopeStateMachineRejectsStalePacketsAndHandles8BitWraparound() {
+        let hash = SafetyRopePacket.computeTeamHash(ropeCode: "WRAP99")
+        let sm = SafetyRopeStateMachine(expectedTeamHash: hash, mySlot: 2)
+        let myLoc = BridgeLocationPayload(lat: 42.862, lon: 140.699, ele: 1000, heading: 0, accuracy: 5)
+
+        func makePkt(seq: Int, lat: Double) -> SafetyRopePacket {
+            SafetyRopePacket(
+                teamHash: hash, memberSlot: 0, seq: seq, ttl: 2,
+                isCaptain: true, sosAlert: false, waitForMe: false, hasGps: true,
+                lat: lat, lon: 140.699, eleM: 1000, ageSec: 0, batteryPct: 80
+            )
+        }
+
+        XCTAssertTrue(sm.ingest(packet: makePkt(seq: 10, lat: 42.860), rssi: -65, nowMs: 1_000, myLocation: myLoc))
+        // Stale older seq=9 within 10s must be rejected
+        XCTAssertFalse(sm.ingest(packet: makePkt(seq: 9, lat: 40.000), rssi: -80, nowMs: 2_000, myLocation: myLoc))
+        XCTAssertEqual(sm.sortedPeers().first?.packet.lat ?? 0, 42.860, accuracy: 1e-6)
+
+        // Reset via > 10s gap to seq=255, then wrap to seq=0 (delta=1 -> accepted)
+        XCTAssertTrue(sm.ingest(packet: makePkt(seq: 255, lat: 42.861), rssi: -66, nowMs: 15_000, myLocation: myLoc))
+        XCTAssertTrue(sm.ingest(packet: makePkt(seq: 0, lat: 42.862), rssi: -64, nowMs: 16_000, myLocation: myLoc))
+        XCTAssertEqual(sm.sortedPeers().first?.packet.lat ?? 0, 42.862, accuracy: 1e-6)
+
+        // Delayed seq=255 after seq=0 (delta=255 >= 128) must be rejected
+        XCTAssertFalse(sm.ingest(packet: makePkt(seq: 255, lat: 41.000), rssi: -85, nowMs: 17_000, myLocation: myLoc))
+        XCTAssertEqual(sm.sortedPeers().first?.packet.lat ?? 0, 42.862, accuracy: 1e-6)
+    }
+
+    @MainActor
+    func testTeamQrAndBackendSupportFirebaseTeamIds() {
+        XCTAssertEqual(TeamQrHelper.parseJoinCode(from: "team_abc-1"), "team_abc-1")
+        XCTAssertEqual(TeamQrHelper.parseJoinCode(from: "skiresort3d://join/TEAM_abc-1"), "team_abc-1")
+        XCTAssertEqual(TeamQrHelper.parseJoinCode(from: "https://example.com/join/team_abc-1?x=1"), "team_abc-1")
+
+        let backend = LocalDemoTeamBackend()
+        let joined = backend.joinRoom(code: "team_abc-1", myName: "Me", location: nil)
+        XCTAssertEqual(joined.inviteCode, "team_abc-1")
+        _ = backend.createRoom(name: "Other", myName: "Me", location: nil)
+        let selected = backend.selectRoom(code: "TEAM_abc-1")
+        XCTAssertEqual(selected?.inviteCode, "team_abc-1")
+    }
 }

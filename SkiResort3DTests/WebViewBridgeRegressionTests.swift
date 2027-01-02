@@ -16,6 +16,30 @@ final class WebViewBridgeRegressionTests: XCTestCase, WKNavigationDelegate {
         XCTAssertEqual(AssetSchemeHandler.mimeType(for: "fonts/font.woff2"), "font/woff2")
         XCTAssertEqual(AssetSchemeHandler.mimeType(for: "packs/niseko-united/near.bin"), "application/octet-stream")
         XCTAssertEqual(AssetSchemeHandler.mimeType(for: "packs/niseko-united/manifest.json"), "application/json")
+        // Regression: media MIME types required for AVFoundation/WebKit Relive playback
+        XCTAssertEqual(AssetSchemeHandler.mimeType(for: "relive-media/clip.mp4"), "video/mp4")
+        XCTAssertEqual(AssetSchemeHandler.mimeType(for: "relive-media/clip.mov"), "video/quicktime")
+        XCTAssertEqual(AssetSchemeHandler.mimeType(for: "relive-media/clip.webm"), "video/webm")
+        XCTAssertEqual(AssetSchemeHandler.mimeType(for: "relive-media/bgm.m4a"), "audio/mp4")
+        XCTAssertEqual(AssetSchemeHandler.mimeType(for: "relive-media/bgm.mp3"), "audio/mpeg")
+    }
+
+    func testWeakScriptMessageHandlerBreaksRetainCycle() {
+        let controller = WKUserContentController()
+        weak var weakBridge: WebViewBridgeHandler?
+        autoreleasepool {
+            let bridge = WebViewBridgeHandler()
+            weakBridge = bridge
+            controller.add(WeakScriptMessageHandler(bridge), name: WebViewBridgeHandler.handlerName)
+        }
+        XCTAssertNil(weakBridge, "WeakScriptMessageHandler must not retain WebViewBridgeHandler")
+    }
+
+    func testAndroidHostShimOmitsReliveProjectStubsSoWebUsesIndexedDB() {
+        let shim = WebViewBridgeHandler.androidHostShimScript
+        XCTAssertFalse(shim.contains("onLoadReliveProjects"), "Stubbing onLoadReliveProjects bypasses web IndexedDB and drops saved Relive projects!")
+        XCTAssertFalse(shim.contains("onSaveReliveProject"))
+        XCTAssertFalse(shim.contains("onDeleteReliveProject"))
     }
 
     func testWebViewLoadsLocalIndexAndBridgeRoundTrip() async throws {
@@ -38,7 +62,7 @@ final class WebViewBridgeRegressionTests: XCTestCase, WKNavigationDelegate {
             forMainFrameOnly: true
         )
         controller.addUserScript(shim)
-        controller.add(bridge, name: WebViewBridgeHandler.handlerName)
+        controller.add(WeakScriptMessageHandler(bridge), name: WebViewBridgeHandler.handlerName)
 
         let config = WKWebViewConfiguration()
         config.userContentController = controller

@@ -101,4 +101,51 @@ final class TrackStatsAndGpxTests: XCTestCase {
         XCTAssertTrue(xml.contains("lat=\"42.8620000\" lon=\"140.6990000\""))
         XCTAssertTrue(xml.contains("<ele>888.50</ele>"))
     }
+
+    func testPauseBreakSplitsRunsAndExcludesPauseFromMovingSecAndAvgSpeed() {
+        var points: [TrackPoint] = []
+        // Run 1: 40s downhill (~440m, -80m ele, ~11 m/s = ~39.6 km/h)
+        for i in 0...40 {
+            points.append(
+                TrackPoint(
+                    id: Int64(i),
+                    trackId: "t1",
+                    seq: i,
+                    timestampMs: Int64(i * 1000),
+                    lat: 42.865 - Double(i) * 0.0001,
+                    lon: 140.699,
+                    rawGpsEleM: 1100.0 - Double(i) * 2.0,
+                    baroRelEleM: nil,
+                    speedMps: 11.0,
+                    accuracyM: 4.0,
+                    isPauseResumeBreak: false
+                )
+            )
+        }
+        // 15-minute lunch pause (900_000 ms), then Run 2 marked with isPauseResumeBreak = true
+        let pauseOffsetMs: Int64 = 940_000
+        for i in 0...40 {
+            let seq = 41 + i
+            points.append(
+                TrackPoint(
+                    id: Int64(seq),
+                    trackId: "t1",
+                    seq: seq,
+                    timestampMs: pauseOffsetMs + Int64(i * 1000),
+                    lat: 42.865 - Double(i) * 0.0001,
+                    lon: 140.701,
+                    rawGpsEleM: 1100.0 - Double(i) * 2.0,
+                    baroRelEleM: nil,
+                    speedMps: 11.0,
+                    accuracyM: 4.0,
+                    isPauseResumeBreak: i == 0
+                )
+            )
+        }
+
+        let result = TrackStatsCalculator.compute(track: makeTrack(type: "ski"), points: points)
+        XCTAssertEqual(result.updatedTrack.skiRunCount, 2, "Pause break must split two runs instead of merging them")
+        XCTAssertLessThan(result.updatedTrack.movingSec, 120, "15-min pause must not inflate movingSec")
+        XCTAssertGreaterThan(result.updatedTrack.avgSpeedKmh, 25.0, "15-min pause must not crush avgSpeedKmh")
+    }
 }

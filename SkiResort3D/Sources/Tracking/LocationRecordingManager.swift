@@ -91,7 +91,9 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
         activityType: RecordingActivityType,
         resortId: String?,
         resortTitle: String?,
-        powerMode: RecordingPowerMode
+        powerMode: RecordingPowerMode,
+        regionName: String? = nil,
+        category: String? = nil
     ) {
         guard recordingState == .idle else { return }
         requestLocationPermission()
@@ -118,6 +120,7 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
         let title = resortTitle.map { "\(prefix) · \($0) · \(formatter.string(from: Date()))" }
             ?? "\(prefix) · \(formatter.string(from: Date()))"
 
+        let resolvedCat = RecordCategory.normalize(category, resortId: resortId)
         let track = TrackRecord(
             id: UUID().uuidString,
             title: title,
@@ -141,7 +144,11 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
             avgSpeedKmh: 0,
             minEleM: nil,
             maxEleM: nil,
-            demCorrected: false
+            demCorrected: false,
+            source: "recorded",
+            category: resolvedCat,
+            regionName: regionName,
+            locationLabel: resortTitle
         )
 
         activeTrack = track
@@ -180,7 +187,7 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
         pendingBreakFlag = true
     }
 
-    func stopRecording() async -> TrackRecord? {
+    func stopRecording(resorts: [ResortItem] = []) async -> TrackRecord? {
         guard var track = activeTrack else { return nil }
         recordingState = .idle
         recordingTimer?.invalidate()
@@ -200,6 +207,29 @@ final class LocationRecordingManager: NSObject, ObservableObject, CLLocationMana
 
         await pendingDbTask?.value
         let points = await database.fetchPoints(trackId: track.id)
+        if (track.locationLabel == nil || track.locationLabel?.isEmpty == true
+            || track.regionName == nil || track.regionName?.isEmpty == true),
+           !points.isEmpty {
+            let resolved = await RecordLocationResolver.resolveWithGeocoder(
+                coords: points.map { ($0.lat, $0.lon) },
+                resorts: resorts,
+                categoryHint: track.resortId != nil ? track.category : nil,
+                resortIdHint: track.resortId,
+                regionNameHint: track.regionName,
+                locationLabelHint: track.locationLabel
+            )
+            track.category = resolved.category
+            track.resortId = resolved.resortId
+            track.regionName = resolved.regionName
+            track.locationLabel = resolved.locationLabel
+            if let loc = resolved.locationLabel, !loc.isEmpty,
+               (track.title.hasPrefix("Ski · ") || track.title.hasPrefix("Hike · ")) {
+                let fmt = DateFormatter()
+                fmt.dateFormat = "MM/dd HH:mm"
+                let d = Date(timeIntervalSince1970: Double(track.startTimeMs) / 1000.0)
+                track.title = "\(loc) · \(fmt.string(from: d))"
+            }
+        }
         let demGrid = track.resortId.flatMap { ResortDemGrid.load(resortId: $0, repository: packRepository) }
         let computed = TrackStatsCalculator.compute(track: track, points: points, demGrid: demGrid)
 

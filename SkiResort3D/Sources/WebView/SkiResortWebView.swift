@@ -23,6 +23,7 @@ final class WebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var tutorialsURL: URL?
 
     var pendingReplayTrack: ReplayTrackPayload?
+    var pendingExploreReplayTrack: ReplayTrackPayload?
     var pendingMultiReplay: BridgeMultiReplayPayload?
     var pendingNavRoute: BridgeNavOverlayPayload?
     var pendingTeammates: [BridgeTeammatePayload] = []
@@ -90,10 +91,17 @@ final class WebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    func pushReplay(_ payload: ReplayTrackPayload?) {
-        pendingReplayTrack = payload
-        if let wv = resortWebView {
-            WebViewBridgeHandler.pushReplayTrack(payload, to: wv)
+    func pushReplay(_ payload: ReplayTrackPayload?, slot: WebSlot = .resort) {
+        if slot == .explore {
+            pendingExploreReplayTrack = payload
+            if let wv = exploreWebView {
+                WebViewBridgeHandler.pushReplayTrack(payload, to: wv)
+            }
+        } else {
+            pendingReplayTrack = payload
+            if let wv = resortWebView {
+                WebViewBridgeHandler.pushReplayTrack(payload, to: wv)
+            }
         }
     }
 
@@ -197,6 +205,9 @@ final class WebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate {
         WebViewBridgeHandler.pushNavigationRoute(pendingNavRoute, to: webView)
         WebViewBridgeHandler.pushWatchActive(pendingWatchActive, to: webView)
         if webView === exploreWebView {
+            if let replay = pendingExploreReplayTrack {
+                WebViewBridgeHandler.pushReplayTrack(replay, to: webView)
+            }
             onPageFinished?(.explore)
         } else if webView === resortWebView {
             if let replay = pendingReplayTrack {

@@ -18,15 +18,49 @@ enum TrackImportError: Error, LocalizedError {
     }
 }
 
+struct ParsedGpxTrackMetadata: Equatable {
+    let title: String?
+    let activityTypeHint: String?
+    let categoryHint: String?
+    let resortIdHint: String?
+    let regionNameHint: String?
+    let locationLabelHint: String?
+    let notesHint: String?
+    let isStarredHint: Bool
+
+    static let empty = ParsedGpxTrackMetadata(
+        title: nil,
+        activityTypeHint: nil,
+        categoryHint: nil,
+        resortIdHint: nil,
+        regionNameHint: nil,
+        locationLabelHint: nil,
+        notesHint: nil,
+        isStarredHint: false
+    )
+}
+
 /// Pure Swift importer for GPX, TCX, and basic FIT binary track files.
 enum TrackFileImporter {
-    static func importFile(at url: URL, activityType: String = "ski", demGrid: ResortDemGrid? = nil) throws -> ImportedTrackResult {
+    static func importFile(
+        at url: URL,
+        activityType: String = "ski",
+        demGrid: ResortDemGrid? = nil,
+        resorts: [ResortItem] = []
+    ) throws -> ImportedTrackResult {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
         let title = url.deletingPathExtension().lastPathComponent
         let ext = url.pathExtension.lowercased()
-        return try importData(data, fileExtension: ext, title: title, activityType: activityType, demGrid: demGrid)
+        return try importData(
+            data,
+            fileExtension: ext,
+            title: title,
+            activityType: activityType,
+            demGrid: demGrid,
+            resorts: resorts
+        )
     }
 
     static func importData(
@@ -34,18 +68,24 @@ enum TrackFileImporter {
         fileExtension: String,
         title: String,
         activityType: String = "ski",
-        demGrid: ResortDemGrid? = nil
+        demGrid: ResortDemGrid? = nil,
+        resorts: [ResortItem] = []
     ) throws -> ImportedTrackResult {
         let ext = fileExtension.lowercased()
         let trackId = UUID().uuidString
         let rawPoints: [TrackPoint]
+        let gpxMeta: ParsedGpxTrackMetadata
         switch ext {
         case "gpx":
-            rawPoints = parseGpx(data: data, trackId: trackId)
+            let parsed = parseGpxWithMetadata(data: data, trackId: trackId)
+            rawPoints = parsed.points
+            gpxMeta = parsed.meta
         case "tcx":
             rawPoints = parseTcx(data: data, trackId: trackId)
+            gpxMeta = .empty
         case "fit":
             rawPoints = parseFit(data: data, trackId: trackId)
+            gpxMeta = .empty
         default:
             throw TrackImportError.unsupportedFormat(ext)
         }
@@ -53,15 +93,50 @@ enum TrackFileImporter {
             throw TrackImportError.noPointsFound
         }
 
+        let sortedPoints: [TrackPoint] = rawPoints
+            .sorted { $0.timestampMs < $1.timestampMs }
+            .enumerated()
+            .map { idx, pt in
+                TrackPoint(
+                    id: pt.id,
+                    trackId: pt.trackId,
+                    seq: idx,
+                    timestampMs: pt.timestampMs,
+                    lat: pt.lat,
+                    lon: pt.lon,
+                    rawGpsEleM: pt.rawGpsEleM,
+                    baroRelEleM: pt.baroRelEleM,
+                    speedMps: pt.speedMps,
+                    accuracyM: pt.accuracyM,
+                    isPauseResumeBreak: pt.isPauseResumeBreak
+                )
+            }
+
+        let coords = sortedPoints.map { ($0.lat, $0.lon) }
+        let anchor = RecordLocationResolver.computeCentroid(coords) ?? coords.first
+        let resolved = RecordLocationResolver.resolveOffline(
+            lat: anchor?.0 ?? .nan,
+            lon: anchor?.1 ?? .nan,
+            resorts: resorts,
+            categoryHint: gpxMeta.categoryHint,
+            resortIdHint: gpxMeta.resortIdHint ?? demGrid?.resortId,
+            regionNameHint: gpxMeta.regionNameHint,
+            locationLabelHint: gpxMeta.locationLabelHint
+        )
+
+        let effectiveTitle = gpxMeta.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = (effectiveTitle?.isEmpty == false ? effectiveTitle! : title)
+        let resolvedActivity = gpxMeta.activityTypeHint ?? activityType
+
         let baseTrack = TrackRecord(
             id: trackId,
-            title: title.isEmpty ? "Imported Track" : title,
-            activityType: activityType,
-            resortId: demGrid?.resortId,
-            startTimeMs: rawPoints.first?.timestampMs ?? Int64(Date().timeIntervalSince1970 * 1000),
-            endTimeMs: rawPoints.last?.timestampMs,
+            title: resolvedTitle.isEmpty ? "Imported Track" : resolvedTitle,
+            activityType: resolvedActivity,
+            resortId: resolved.resortId ?? demGrid?.resortId,
+            startTimeMs: sortedPoints.first?.timestampMs ?? Int64(Date().timeIntervalSince1970 * 1000),
+            endTimeMs: sortedPoints.last?.timestampMs,
             isRecording: false,
-            pointCount: rawPoints.count,
+            pointCount: sortedPoints.count,
             totalDistanceM: 0,
             skiDescentDistanceM: 0,
             skiVerticalDropM: 0,
@@ -76,18 +151,28 @@ enum TrackFileImporter {
             avgSpeedKmh: 0,
             minEleM: nil,
             maxEleM: nil,
-            demCorrected: false
+            demCorrected: false,
+            source: "imported",
+            category: resolved.category,
+            regionName: resolved.regionName,
+            locationLabel: resolved.locationLabel,
+            notes: gpxMeta.notesHint,
+            isStarred: gpxMeta.isStarredHint
         )
-        let computed = TrackStatsCalculator.compute(track: baseTrack, points: rawPoints, demGrid: demGrid)
-        return ImportedTrackResult(track: computed.updatedTrack, points: rawPoints, segments: computed.segments)
+        let computed = TrackStatsCalculator.compute(track: baseTrack, points: sortedPoints, demGrid: demGrid)
+        return ImportedTrackResult(track: computed.updatedTrack, points: sortedPoints, segments: computed.segments)
     }
 
-    static func parseGpx(data: Data, trackId: String) -> [TrackPoint] {
+    static func parseGpxWithMetadata(data: Data, trackId: String) -> (points: [TrackPoint], meta: ParsedGpxTrackMetadata) {
         let delegate = SimpleGpxParser(trackId: trackId)
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.parse()
-        return delegate.points
+        return (delegate.points, delegate.buildMetadata())
+    }
+
+    static func parseGpx(data: Data, trackId: String) -> [TrackPoint] {
+        parseGpxWithMetadata(data: data, trackId: trackId).points
     }
 
     static func parseTcx(data: Data, trackId: String) -> [TrackPoint] {
@@ -241,6 +326,22 @@ private final class SimpleGpxParser: NSObject, XMLParserDelegate {
     var points: [TrackPoint] {
         trkPoints.isEmpty ? rtePoints : trkPoints
     }
+    private var metaTitle: String?
+    private var trkTitle: String?
+    private var rteTitle: String?
+    private var rawType: String?
+    private var extCategory: String?
+    private var extActivityType: String?
+    private var extResortId: String?
+    private var extRegionName: String?
+    private var extLocationLabel: String?
+    private var extNotes: String?
+    private var extStarred = false
+
+    private var inMetadata = false
+    private var inExtensions = false
+    private var inTrk = false
+    private var inRte = false
     private var inPoint = false
     private var currentPointTag = ""
     private var pendingBreak = false
@@ -248,7 +349,6 @@ private final class SimpleGpxParser: NSObject, XMLParserDelegate {
     private var curLon: Double?
     private var curEle: Double?
     private var curTimeMs: Int64?
-    private var currentElement = ""
     private var textBuffer = ""
     private let iso = ISO8601DateFormatter()
     private let isoFrac: ISO8601DateFormatter = {
@@ -261,39 +361,58 @@ private final class SimpleGpxParser: NSObject, XMLParserDelegate {
         self.trackId = trackId
     }
 
+    private func localName(_ elementName: String) -> String {
+        if let idx = elementName.lastIndex(of: ":") {
+            return String(elementName[elementName.index(after: idx)...]).lowercased()
+        }
+        return elementName.lowercased()
+    }
+
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-        currentElement = elementName
+        let name = localName(elementName)
         textBuffer = ""
-        if elementName == "trkseg" {
+        switch name {
+        case "metadata":
+            inMetadata = true
+        case "extensions":
+            if inMetadata { inExtensions = true }
+        case "trk":
+            inTrk = true
+        case "rte":
+            inRte = true
+        case "trkseg":
             if !trkPoints.isEmpty {
                 pendingBreak = true
             }
-        } else if elementName == "trkpt" || elementName == "rtept" {
+        case "trkpt", "rtept":
             inPoint = true
-            currentPointTag = elementName
+            currentPointTag = name
             curLat = attributeDict["lat"].flatMap(Double.init)
             curLon = attributeDict["lon"].flatMap(Double.init)
             curEle = nil
             curTimeMs = nil
+        default:
+            break
         }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if inPoint { textBuffer += string }
+        textBuffer += string
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        let name = localName(elementName)
         let trimmed = textBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
         if inPoint {
-            if elementName == "ele" {
+            if name == "ele" {
                 curEle = Double(trimmed)
-            } else if elementName == "time" {
+            } else if name == "time" {
                 let d = isoFrac.date(from: trimmed) ?? iso.date(from: trimmed)
                 if let d { curTimeMs = Int64(d.timeIntervalSince1970 * 1000) }
-            } else if elementName == currentPointTag {
+            } else if name == currentPointTag {
                 if let lat = curLat, let lon = curLon,
                    lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180 {
-                    if elementName == "trkpt" {
+                    if name == "trkpt" {
                         let fallbackTs = (trkPoints.last?.timestampMs ?? 1_700_000_000_000) + 1000
                         trkPoints.append(
                             TrackPoint(
@@ -333,9 +452,79 @@ private final class SimpleGpxParser: NSObject, XMLParserDelegate {
                 inPoint = false
                 currentPointTag = ""
             }
+        } else if inExtensions {
+            switch name {
+            case "extensions":
+                inExtensions = false
+            case "category":
+                if !trimmed.isEmpty { extCategory = trimmed }
+            case "activitytype":
+                if !trimmed.isEmpty { extActivityType = trimmed }
+            case "resortid":
+                if !trimmed.isEmpty { extResortId = trimmed }
+            case "regionname":
+                if !trimmed.isEmpty { extRegionName = trimmed }
+            case "locationlabel":
+                if !trimmed.isEmpty { extLocationLabel = trimmed }
+            case "notes":
+                if !trimmed.isEmpty { extNotes = trimmed }
+            case "starred":
+                extStarred = trimmed.lowercased() == "true"
+            default:
+                break
+            }
+        } else if inMetadata {
+            if name == "metadata" {
+                inMetadata = false
+            } else if name == "name" && !trimmed.isEmpty && metaTitle == nil {
+                metaTitle = trimmed
+            } else if name == "type" && !trimmed.isEmpty && rawType == nil {
+                rawType = trimmed
+            }
+        } else if inTrk {
+            if name == "trk" {
+                inTrk = false
+            } else if name == "name" && !trimmed.isEmpty && trkTitle == nil {
+                trkTitle = trimmed
+            } else if name == "type" && !trimmed.isEmpty && rawType == nil {
+                rawType = trimmed
+            }
+        } else if inRte {
+            if name == "rte" {
+                inRte = false
+            } else if name == "name" && !trimmed.isEmpty && rteTitle == nil {
+                rteTitle = trimmed
+            } else if name == "type" && !trimmed.isEmpty && rawType == nil {
+                rawType = trimmed
+            }
         }
-        currentElement = ""
         textBuffer = ""
+    }
+
+    func buildMetadata() -> ParsedGpxTrackMetadata {
+        let typeSource = (extActivityType ?? rawType)?.lowercased()
+        let typeHint: String?
+        if let t = typeSource {
+            if t.contains("ski") || t.contains("snowboard") {
+                typeHint = "ski"
+            } else if t.contains("hike") || t.contains("walk") || t.contains("trail") {
+                typeHint = "hike"
+            } else {
+                typeHint = nil
+            }
+        } else {
+            typeHint = nil
+        }
+        return ParsedGpxTrackMetadata(
+            title: metaTitle ?? trkTitle ?? rteTitle,
+            activityTypeHint: typeHint,
+            categoryHint: extCategory,
+            resortIdHint: extResortId,
+            regionNameHint: extRegionName,
+            locationLabelHint: extLocationLabel,
+            notesHint: extNotes,
+            isStarredHint: extStarred
+        )
     }
 }
 

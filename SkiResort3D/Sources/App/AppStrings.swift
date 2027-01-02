@@ -219,6 +219,88 @@ struct AppStrings {
     var teamMultiReplay: String { t("多人重播", "全員再生", "Group Replay") }
     var teamMySquads: String { t("我的小隊", "参加中のチーム", "My Squads") }
     var teamAddOrJoin: String { t("新增 / 加入", "作成・参加", "Add / Join") }
+
+    // Record Organization, Batch Edit & ZIP Export
+    var tracksSubTab: String { t("軌跡", "トラック", "Tracks") }
+    var routesSubTab: String { t("路線", "ルート", "Routes") }
+    var importRouteGpx: String { t("匯入路線 GPX", "ルートGPX読込", "Import Route GPX") }
+    var noRoutes: String { t("尚未儲存任何規劃路線", "保存されたルートはありません", "No saved routes yet") }
+    var save: String { t("儲存", "保存", "Save") }
+    var expandAll: String { t("全部展開", "すべて展開", "Expand All") }
+    var collapseAll: String { t("全部收合", "すべて折りたたむ", "Collapse All") }
+    var selectAll: String { t("全選", "すべて選択", "Select All") }
+    var selectModeBtn: String { t("批次選取", "複数選択", "Select") }
+    var categoryAll: String { t("全部", "すべて", "All") }
+    var categoryResort3d: String { t("3D 雪場", "3D スキー場", "3D Resorts") }
+    var categoryExplore: String { t("探索登山規劃", "探索・登山計画", "Explore & Hike") }
+    var categoryExploreShort: String { t("探索登山", "探索・登山", "Explore") }
+    var groupByDate: String { t("依日期", "日付順", "By Date") }
+    var groupByLocation: String { t("依地點", "場所別", "By Location") }
+    var searchRecordsPlaceholder: String { t("搜尋標題、地點、縣市、備註…", "タイトル・場所・都道府県・メモ…", "Search title, place, region, notes…") }
+    var periodAll: String { t("全部期間", "全期間", "All Dates") }
+    func seasonLabel(_ season: String) -> String {
+        t("\(season) 雪季", "\(season) シーズン", "\(season) Season")
+    }
+    func yearMonthLabel(_ year: Int, _ month: Int) -> String {
+        switch languageCode {
+        case "zh-TW", "ja": return "\(year)年\(month)月"
+        default: return String(format: "%04d-%02d", year, month)
+        }
+    }
+    var sourceAll: String { t("全部來源", "すべて", "All Sources") }
+    var sourceRecorded: String { t("錄製", "記録", "Recorded") }
+    var sourceImported: String { t("匯入", "取込", "Imported") }
+    var starredOnly: String { t("收藏", "お気に入り", "Starred") }
+    var importedBadge: String { t("匯入", "取込", "Imported") }
+    var unclassifiedLocation: String { t("未分類地點", "未分類の場所", "Uncategorized Location") }
+    func itemCountLabel(_ count: Int) -> String {
+        t("\(count) 筆", "\(count)件", "\(count) items")
+    }
+    var editMetaTitle: String { t("編輯分類與地點", "分類・場所を編集", "Edit Category & Location") }
+    func batchEditTitle(_ count: Int) -> String {
+        t("批次修改分類與地點 (\(count) 筆)", "一括で分類・場所を変更 (\(count)件)", "Batch Edit (\(count) items)")
+    }
+    var fieldTitleLabel: String { t("標題", "タイトル", "Title") }
+    var fieldCategoryLabel: String { t("所屬分類", "カテゴリ", "Category") }
+    var fieldResortLabel: String { t("綁定 3D 雪場", "3D スキー場を選択", "Link 3D Ski Resort") }
+    var fieldResortSearchHint: String { t("搜尋雪場名稱或縣市…", "スキー場名・都道府県で検索…", "Search resort or region…") }
+    var fieldResortNone: String { t("未綁定特定雪場", "スキー場未選択", "No resort linked") }
+    var fieldRegionLabel: String { t("縣市 / 山域（選填）", "都道府県・エリア（任意）", "Region / Area (optional)") }
+    var fieldLocationLabel: String { t("地點 / 山岳名稱", "場所・山名", "Location / Peak Name") }
+    var fieldNotesLabel: String { t("備註（選填）", "メモ（任意）", "Notes (optional)") }
+    func batchSelectedCount(_ count: Int) -> String {
+        t("已選 \(count) 筆", "\(count)件選択中", "\(count) selected")
+    }
+    var batchEditBtn: String { t("分類/地點", "分類・場所", "Classify") }
+    var batchExportZipBtn: String { t("匯出 ZIP", "ZIP 出力", "Export ZIP") }
+    var batchDeleteBtn: String { t("刪除", "削除", "Delete") }
+    func batchDeleteConfirmTitle(_ count: Int) -> String {
+        t("刪除已選取的 \(count) 筆紀錄？", "選択した \(count)件を削除しますか？", "Delete \(count) selected items?")
+    }
+    var batchDeleteConfirmBody: String { t("刪除後無法復原。", "削除すると元に戻せません。", "This action cannot be undone.") }
+    var autoClassifyBtn: String { t("自動辨識地點與分類", "場所・分類を自動判定", "Auto-Classify Locations") }
+    var exportAllZipBtn: String { t("匯出目前清單 ZIP", "表示中を ZIP 出力", "Export Filtered ZIP") }
+    var noMatchingRecordsTitle: String { t("找不到符合條件的紀錄", "一致する記録がありません", "No matching records") }
+    var noMatchingRecordsBody: String { t("試試清除搜尋關鍵字或切換分類與日期篩選。", "検索やフィルタ条件を変更してお試しください。", "Try clearing search or changing category/date filters.") }
+    var resetFiltersBtn: String { t("重設篩選", "フィルタ解除", "Reset Filters") }
+    func batchUpdatedToast(_ count: Int) -> String {
+        t("已更新 \(count) 筆分類與地點", "\(count)件の分類・場所を更新しました", "Updated \(count) items")
+    }
+    func batchDeletedToast(_ count: Int) -> String {
+        t("已刪除 \(count) 筆紀錄", "\(count)件を削除しました", "Deleted \(count) items")
+    }
+    func zipExportedToast(_ count: Int) -> String {
+        t("已打包匯出 \(count) 筆 GPX（ZIP）", "\(count)件の GPX を ZIP 出力しました", "Exported \(count) GPX files as ZIP")
+    }
+    var zipExportFailedToast: String { t("ZIP 匯出失敗", "ZIP 出力に失敗しました", "ZIP export failed") }
+    func autoClassifiedToast(_ count: Int) -> String {
+        if count > 0 {
+            return t("已自動更新 \(count) 筆地點與分類", "\(count)件の場所・分類を自動更新しました", "Auto-classified \(count) items")
+        }
+        return t("所有紀錄皆已完成分類", "すべての記録はすでに分類済みです", "All items already classified")
+    }
+    var longPressHint: String { t("長按卡片可進入批次多選、修改分類或匯出 ZIP", "長押しで複数選択・一括分類・ZIP 出力", "Long-press a card for batch edit or ZIP export") }
+    var editMetaBtn: String { t("分類/地點", "分類・場所", "Edit Info") }
 }
 
 enum UnitFormatter {

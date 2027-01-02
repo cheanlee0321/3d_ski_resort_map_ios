@@ -54,8 +54,11 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 
 if [[ "$RUN_TESTS" == "true" ]]; then
+  echo "[build_ios] Running iOS static & cross-platform contract verifier..."
+  python3 "$SCRIPT_DIR/verify_ios_contracts.py"
+
   echo "[build_ios] Running unit tests on iOS Simulator..."
-  DEST="$(xcrun simctl list devices available | grep -m1 -E 'iPhone 15|iPhone 16|iPhone 14|iPhone' | sed -E 's/.*\(([0-9A-F-]+)\).*/id=\1/' || true)"
+  DEST="$(xcrun simctl list devices available | grep -m1 -E 'iPhone 16|iPhone 15|iPhone 14|iPhone' | sed -E 's/.*\(([0-9A-F-]+)\).*/id=\1/' || true)"
   if [[ -n "$DEST" ]]; then
     xcodebuild test \
       -project SkiResort3D.xcodeproj \
@@ -65,7 +68,8 @@ if [[ "$RUN_TESTS" == "true" ]]; then
       CODE_SIGNING_ALLOWED=NO \
       ENABLE_DEBUG_DYLIB=NO
   else
-    echo "[build_ios] WARNING: No available iPhone simulator found; skipping tests."
+    echo "ERROR: --test was requested but no available iPhone simulator was found." >&2
+    exit 1
   fi
 fi
 

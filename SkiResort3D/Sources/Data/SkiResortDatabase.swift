@@ -17,6 +17,7 @@ actor SkiResortDatabase {
             Self.execStatic(handle, "PRAGMA foreign_keys = ON;")
             Self.execStatic(handle, "PRAGMA journal_mode = WAL;")
             Self.createSchema(handle)
+            Self.migrateSchema(handle)
         } else if let handle {
             sqlite3_close(handle)
         }
@@ -64,7 +65,13 @@ actor SkiResortDatabase {
             avg_speed_kmh REAL NOT NULL,
             min_ele_m REAL,
             max_ele_m REAL,
-            dem_corrected INTEGER NOT NULL
+            dem_corrected INTEGER NOT NULL,
+            source TEXT NOT NULL DEFAULT 'recorded',
+            category TEXT NOT NULL DEFAULT 'explore',
+            region_name TEXT,
+            location_label TEXT,
+            notes TEXT,
+            is_starred INTEGER NOT NULL DEFAULT 0
         );
         """)
         execStatic(db, """
@@ -114,7 +121,13 @@ actor SkiResortDatabase {
             descent_m REAL NOT NULL,
             vertical_drop_m REAL NOT NULL,
             estimated_duration_sec INTEGER NOT NULL,
-            created_at_ms INTEGER NOT NULL
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            category TEXT NOT NULL DEFAULT 'explore',
+            region_name TEXT,
+            location_label TEXT,
+            notes TEXT,
+            is_starred INTEGER NOT NULL DEFAULT 0
         );
         """)
         execStatic(db, """
@@ -127,6 +140,81 @@ actor SkiResortDatabase {
         """)
     }
 
+    private static func existingColumns(in db: OpaquePointer?, table: String) -> Set<String> {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK else {
+            return []
+        }
+        defer { sqlite3_finalize(stmt) }
+        var cols = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let cStr = sqlite3_column_text(stmt, 1) {
+                cols.insert(String(cString: cStr))
+            }
+        }
+        return cols
+    }
+
+    private static func migrateSchema(_ db: OpaquePointer?) {
+        guard let db else { return }
+
+        let trackCols = existingColumns(in: db, table: "tracks")
+        var trackCategoryAdded = false
+        if !trackCols.contains("source") {
+            execStatic(db, "ALTER TABLE tracks ADD COLUMN source TEXT NOT NULL DEFAULT 'recorded';")
+        }
+        if !trackCols.contains("category") {
+            execStatic(db, "ALTER TABLE tracks ADD COLUMN category TEXT NOT NULL DEFAULT 'explore';")
+            trackCategoryAdded = true
+        }
+        if !trackCols.contains("region_name") {
+            execStatic(db, "ALTER TABLE tracks ADD COLUMN region_name TEXT;")
+        }
+        if !trackCols.contains("location_label") {
+            execStatic(db, "ALTER TABLE tracks ADD COLUMN location_label TEXT;")
+        }
+        if !trackCols.contains("notes") {
+            execStatic(db, "ALTER TABLE tracks ADD COLUMN notes TEXT;")
+        }
+        if !trackCols.contains("is_starred") {
+            execStatic(db, "ALTER TABLE tracks ADD COLUMN is_starred INTEGER NOT NULL DEFAULT 0;")
+        }
+        if trackCategoryAdded {
+            execStatic(db, "UPDATE tracks SET category = 'resort3d' WHERE resort_id IS NOT NULL AND resort_id != '';")
+        }
+
+        let routeCols = existingColumns(in: db, table: "routes")
+        var routeCategoryAdded = false
+        var routeUpdatedAdded = false
+        if !routeCols.contains("updated_at_ms") {
+            execStatic(db, "ALTER TABLE routes ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0;")
+            routeUpdatedAdded = true
+        }
+        if !routeCols.contains("category") {
+            execStatic(db, "ALTER TABLE routes ADD COLUMN category TEXT NOT NULL DEFAULT 'explore';")
+            routeCategoryAdded = true
+        }
+        if !routeCols.contains("region_name") {
+            execStatic(db, "ALTER TABLE routes ADD COLUMN region_name TEXT;")
+        }
+        if !routeCols.contains("location_label") {
+            execStatic(db, "ALTER TABLE routes ADD COLUMN location_label TEXT;")
+        }
+        if !routeCols.contains("notes") {
+            execStatic(db, "ALTER TABLE routes ADD COLUMN notes TEXT;")
+        }
+        if !routeCols.contains("is_starred") {
+            execStatic(db, "ALTER TABLE routes ADD COLUMN is_starred INTEGER NOT NULL DEFAULT 0;")
+        }
+        if routeCategoryAdded {
+            execStatic(db, "UPDATE routes SET category = 'resort3d' WHERE resort_id IS NOT NULL AND resort_id != '';")
+        }
+        if routeUpdatedAdded {
+            execStatic(db, "UPDATE routes SET updated_at_ms = created_at_ms WHERE updated_at_ms = 0;")
+        }
+    }
+
     func upsertTrack(_ track: TrackRecord) {
         guard let db else { return }
         let sql = """
@@ -134,8 +222,9 @@ actor SkiResortDatabase {
             id, title, activity_type, resort_id, start_time_ms, end_time_ms, is_recording,
             point_count, total_distance_m, ski_descent_distance_m, ski_vertical_drop_m,
             ski_run_count, lift_ascent_m, walk_ascent_m, hike_ascent_m, hike_descent_m,
-            duration_sec, moving_sec, max_speed_kmh, avg_speed_kmh, min_ele_m, max_ele_m, dem_corrected
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            duration_sec, moving_sec, max_speed_kmh, avg_speed_kmh, min_ele_m, max_ele_m,
+            dem_corrected, source, category, region_name, location_label, notes, is_starred
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             activity_type = excluded.activity_type,
@@ -158,7 +247,13 @@ actor SkiResortDatabase {
             avg_speed_kmh = excluded.avg_speed_kmh,
             min_ele_m = excluded.min_ele_m,
             max_ele_m = excluded.max_ele_m,
-            dem_corrected = excluded.dem_corrected;
+            dem_corrected = excluded.dem_corrected,
+            source = excluded.source,
+            category = excluded.category,
+            region_name = excluded.region_name,
+            location_label = excluded.location_label,
+            notes = excluded.notes,
+            is_starred = excluded.is_starred;
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
@@ -187,6 +282,12 @@ actor SkiResortDatabase {
         bindOptionalDouble(stmt, 21, track.minEleM)
         bindOptionalDouble(stmt, 22, track.maxEleM)
         sqlite3_bind_int(stmt, 23, track.demCorrected ? 1 : 0)
+        bindText(stmt, 24, track.source)
+        bindText(stmt, 25, RecordCategory.normalize(track.category, resortId: track.resortId))
+        bindOptionalText(stmt, 26, track.regionName)
+        bindOptionalText(stmt, 27, track.locationLabel)
+        bindOptionalText(stmt, 28, track.notes)
+        sqlite3_bind_int(stmt, 29, track.isStarred ? 1 : 0)
 
         sqlite3_step(stmt)
     }
@@ -272,7 +373,8 @@ actor SkiResortDatabase {
         SELECT id, title, activity_type, resort_id, start_time_ms, end_time_ms, is_recording,
                point_count, total_distance_m, ski_descent_distance_m, ski_vertical_drop_m,
                ski_run_count, lift_ascent_m, walk_ascent_m, hike_ascent_m, hike_descent_m,
-               duration_sec, moving_sec, max_speed_kmh, avg_speed_kmh, min_ele_m, max_ele_m, dem_corrected
+               duration_sec, moving_sec, max_speed_kmh, avg_speed_kmh, min_ele_m, max_ele_m,
+               dem_corrected, source, category, region_name, location_label, notes, is_starred
         FROM tracks ORDER BY start_time_ms DESC;
         """
         var stmt: OpaquePointer?
@@ -281,12 +383,14 @@ actor SkiResortDatabase {
 
         var results: [TrackRecord] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
+            let resortId = readOptionalText(stmt, 3)
+            let rawCategory = readOptionalText(stmt, 24)
             results.append(
                 TrackRecord(
                     id: readText(stmt, 0),
                     title: readText(stmt, 1),
                     activityType: readText(stmt, 2),
-                    resortId: readOptionalText(stmt, 3),
+                    resortId: resortId,
                     startTimeMs: sqlite3_column_int64(stmt, 4),
                     endTimeMs: readOptionalInt64(stmt, 5),
                     isRecording: sqlite3_column_int(stmt, 6) != 0,
@@ -305,7 +409,13 @@ actor SkiResortDatabase {
                     avgSpeedKmh: sqlite3_column_double(stmt, 19),
                     minEleM: readOptionalDouble(stmt, 20),
                     maxEleM: readOptionalDouble(stmt, 21),
-                    demCorrected: sqlite3_column_int(stmt, 22) != 0
+                    demCorrected: sqlite3_column_int(stmt, 22) != 0,
+                    source: readOptionalText(stmt, 23) ?? "recorded",
+                    category: RecordCategory.normalize(rawCategory, resortId: resortId),
+                    regionName: readOptionalText(stmt, 25),
+                    locationLabel: readOptionalText(stmt, 26),
+                    notes: readOptionalText(stmt, 27),
+                    isStarred: sqlite3_column_int(stmt, 28) != 0
                 )
             )
         }
@@ -388,6 +498,90 @@ actor SkiResortDatabase {
         sqlite3_step(stmt)
     }
 
+    func updateTrackMeta(
+        id: String,
+        title: String,
+        category: String,
+        resortId: String?,
+        regionName: String?,
+        locationLabel: String?,
+        notes: String?
+    ) {
+        guard let db else { return }
+        let sql = """
+        UPDATE tracks
+        SET title = ?, category = ?, resort_id = ?, region_name = ?, location_label = ?, notes = ?
+        WHERE id = ?;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+
+        let normalizedCat = RecordCategory.normalize(category, resortId: resortId)
+        let cleanResortId = normalizedCat == RecordCategory.resort3d ? resortId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        bindText(stmt, 1, title)
+        bindText(stmt, 2, normalizedCat)
+        bindOptionalText(stmt, 3, (cleanResortId?.isEmpty == false) ? cleanResortId : nil)
+        bindOptionalText(stmt, 4, regionName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        bindOptionalText(stmt, 5, locationLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        bindOptionalText(stmt, 6, notes?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        bindText(stmt, 7, id)
+        sqlite3_step(stmt)
+    }
+
+    func setTrackStarred(id: String, isStarred: Bool) {
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "UPDATE tracks SET is_starred = ? WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, isStarred ? 1 : 0)
+        bindText(stmt, 2, id)
+        sqlite3_step(stmt)
+    }
+
+    func batchUpdateTracksOrganization(
+        ids: [String],
+        category: String,
+        resortId: String?,
+        regionName: String?,
+        locationLabel: String?
+    ) {
+        guard let db, !ids.isEmpty else { return }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let sql = """
+        UPDATE tracks
+        SET category = ?, resort_id = ?, region_name = ?, location_label = ?
+        WHERE id IN (\(placeholders));
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+
+        let normalizedCat = RecordCategory.normalize(category, resortId: resortId)
+        let cleanResortId = normalizedCat == RecordCategory.resort3d ? resortId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        bindText(stmt, 1, normalizedCat)
+        bindOptionalText(stmt, 2, (cleanResortId?.isEmpty == false) ? cleanResortId : nil)
+        bindOptionalText(stmt, 3, regionName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        bindOptionalText(stmt, 4, locationLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        for (offset, id) in ids.enumerated() {
+            bindText(stmt, Int32(5 + offset), id)
+        }
+        sqlite3_step(stmt)
+    }
+
+    func deleteTracks(ids: [String]) {
+        guard let db, !ids.isEmpty else { return }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let sql = "DELETE FROM tracks WHERE id IN (\(placeholders));"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        for (offset, id) in ids.enumerated() {
+            bindText(stmt, Int32(1 + offset), id)
+        }
+        sqlite3_step(stmt)
+    }
+
     // MARK: - Saved Routes
 
     func upsertRoute(_ route: RouteRecord) {
@@ -396,8 +590,9 @@ actor SkiResortDatabase {
         INSERT OR REPLACE INTO routes (
             id, title, activity_type, resort_id, waypoints_json,
             total_distance_3d_m, ascent_m, descent_m, vertical_drop_m,
-            estimated_duration_sec, created_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            estimated_duration_sec, created_at_ms, updated_at_ms,
+            category, region_name, location_label, notes, is_starred
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
@@ -413,6 +608,12 @@ actor SkiResortDatabase {
         sqlite3_bind_double(stmt, 9, route.verticalDropM)
         sqlite3_bind_int64(stmt, 10, route.estimatedDurationSec)
         sqlite3_bind_int64(stmt, 11, route.createdAtMs)
+        sqlite3_bind_int64(stmt, 12, route.updatedAtMs)
+        bindText(stmt, 13, RecordCategory.normalize(route.category, resortId: route.resortId))
+        bindOptionalText(stmt, 14, route.regionName)
+        bindOptionalText(stmt, 15, route.locationLabel)
+        bindOptionalText(stmt, 16, route.notes)
+        sqlite3_bind_int(stmt, 17, route.isStarred ? 1 : 0)
         sqlite3_step(stmt)
     }
 
@@ -421,31 +622,113 @@ actor SkiResortDatabase {
         let sql = """
         SELECT id, title, activity_type, resort_id, waypoints_json,
                total_distance_3d_m, ascent_m, descent_m, vertical_drop_m,
-               estimated_duration_sec, created_at_ms
-        FROM routes ORDER BY created_at_ms DESC;
+               estimated_duration_sec, created_at_ms, updated_at_ms,
+               category, region_name, location_label, notes, is_starred
+        FROM routes ORDER BY updated_at_ms DESC, created_at_ms DESC;
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(stmt) }
         var results: [RouteRecord] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
+            let resortId = readOptionalText(stmt, 3)
+            let createdAt = sqlite3_column_int64(stmt, 10)
+            let rawUpdatedAt = sqlite3_column_int64(stmt, 11)
+            let rawCategory = readOptionalText(stmt, 12)
             results.append(
                 RouteRecord(
                     id: readText(stmt, 0),
                     title: readText(stmt, 1),
                     activityType: readText(stmt, 2),
-                    resortId: readOptionalText(stmt, 3),
+                    resortId: resortId,
                     waypointsJson: readText(stmt, 4),
                     totalDistance3dM: sqlite3_column_double(stmt, 5),
                     ascentM: sqlite3_column_double(stmt, 6),
                     descentM: sqlite3_column_double(stmt, 7),
                     verticalDropM: sqlite3_column_double(stmt, 8),
                     estimatedDurationSec: sqlite3_column_int64(stmt, 9),
-                    createdAtMs: sqlite3_column_int64(stmt, 10)
+                    createdAtMs: createdAt,
+                    updatedAtMs: rawUpdatedAt > 0 ? rawUpdatedAt : createdAt,
+                    category: RecordCategory.normalize(rawCategory, resortId: resortId),
+                    regionName: readOptionalText(stmt, 13),
+                    locationLabel: readOptionalText(stmt, 14),
+                    notes: readOptionalText(stmt, 15),
+                    isStarred: sqlite3_column_int(stmt, 16) != 0
                 )
             )
         }
         return results
+    }
+
+    func updateRouteMeta(
+        id: String,
+        title: String,
+        category: String,
+        resortId: String?,
+        regionName: String?,
+        locationLabel: String?,
+        notes: String?
+    ) {
+        guard let db else { return }
+        let sql = """
+        UPDATE routes
+        SET title = ?, category = ?, resort_id = ?, region_name = ?, location_label = ?, notes = ?
+        WHERE id = ?;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+
+        let normalizedCat = RecordCategory.normalize(category, resortId: resortId)
+        let cleanResortId = normalizedCat == RecordCategory.resort3d ? resortId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        bindText(stmt, 1, title)
+        bindText(stmt, 2, normalizedCat)
+        bindOptionalText(stmt, 3, (cleanResortId?.isEmpty == false) ? cleanResortId : nil)
+        bindOptionalText(stmt, 4, regionName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        bindOptionalText(stmt, 5, locationLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        bindOptionalText(stmt, 6, notes?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        bindText(stmt, 7, id)
+        sqlite3_step(stmt)
+    }
+
+    func setRouteStarred(id: String, isStarred: Bool) {
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "UPDATE routes SET is_starred = ? WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, isStarred ? 1 : 0)
+        bindText(stmt, 2, id)
+        sqlite3_step(stmt)
+    }
+
+    func batchUpdateRoutesOrganization(
+        ids: [String],
+        category: String,
+        resortId: String?,
+        regionName: String?,
+        locationLabel: String?
+    ) {
+        guard let db, !ids.isEmpty else { return }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let sql = """
+        UPDATE routes
+        SET category = ?, resort_id = ?, region_name = ?, location_label = ?
+        WHERE id IN (\(placeholders));
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+
+        let normalizedCat = RecordCategory.normalize(category, resortId: resortId)
+        let cleanResortId = normalizedCat == RecordCategory.resort3d ? resortId?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        bindText(stmt, 1, normalizedCat)
+        bindOptionalText(stmt, 2, (cleanResortId?.isEmpty == false) ? cleanResortId : nil)
+        bindOptionalText(stmt, 3, regionName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        bindOptionalText(stmt, 4, locationLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+        for (offset, id) in ids.enumerated() {
+            bindText(stmt, Int32(5 + offset), id)
+        }
+        sqlite3_step(stmt)
     }
 
     func deleteRoute(id: String) {
@@ -454,6 +737,19 @@ actor SkiResortDatabase {
         guard sqlite3_prepare_v2(db, "DELETE FROM routes WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK else { return }
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, id)
+        sqlite3_step(stmt)
+    }
+
+    func deleteRoutes(ids: [String]) {
+        guard let db, !ids.isEmpty else { return }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let sql = "DELETE FROM routes WHERE id IN (\(placeholders));"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        for (offset, id) in ids.enumerated() {
+            bindText(stmt, Int32(1 + offset), id)
+        }
         sqlite3_step(stmt)
     }
 
@@ -547,5 +843,11 @@ actor SkiResortDatabase {
 
     private func readOptionalInt64(_ stmt: OpaquePointer?, _ idx: Int32) -> Int64? {
         sqlite3_column_type(stmt, idx) == SQLITE_NULL ? nil : sqlite3_column_int64(stmt, idx)
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? {
+        isEmpty ? nil : self
     }
 }

@@ -55,6 +55,74 @@ struct RouteRecord: Identifiable, Codable, Equatable {
     var verticalDropM: Double
     var estimatedDurationSec: Int64
     var createdAtMs: Int64
+    var updatedAtMs: Int64
+    var category: String // "resort3d" | "explore"
+    var regionName: String?
+    var locationLabel: String?
+    var notes: String?
+    var isStarred: Bool
+
+    init(
+        id: String,
+        title: String,
+        activityType: String,
+        resortId: String?,
+        waypointsJson: String,
+        totalDistance3dM: Double,
+        ascentM: Double,
+        descentM: Double,
+        verticalDropM: Double,
+        estimatedDurationSec: Int64,
+        createdAtMs: Int64,
+        updatedAtMs: Int64? = nil,
+        category: String? = nil,
+        regionName: String? = nil,
+        locationLabel: String? = nil,
+        notes: String? = nil,
+        isStarred: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.activityType = activityType
+        self.resortId = resortId
+        self.waypointsJson = waypointsJson
+        self.totalDistance3dM = totalDistance3dM
+        self.ascentM = ascentM
+        self.descentM = descentM
+        self.verticalDropM = verticalDropM
+        self.estimatedDurationSec = estimatedDurationSec
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs ?? createdAtMs
+        self.category = RecordCategory.normalize(category, resortId: resortId)
+        self.regionName = regionName
+        self.locationLabel = locationLabel
+        self.notes = notes
+        self.isStarred = isStarred
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let resortId = try c.decodeIfPresent(String.self, forKey: .resortId)
+        let created = try c.decode(Int64.self, forKey: .createdAtMs)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.activityType = try c.decode(String.self, forKey: .activityType)
+        self.resortId = resortId
+        self.waypointsJson = try c.decode(String.self, forKey: .waypointsJson)
+        self.totalDistance3dM = try c.decode(Double.self, forKey: .totalDistance3dM)
+        self.ascentM = try c.decode(Double.self, forKey: .ascentM)
+        self.descentM = try c.decode(Double.self, forKey: .descentM)
+        self.verticalDropM = try c.decode(Double.self, forKey: .verticalDropM)
+        self.estimatedDurationSec = try c.decode(Int64.self, forKey: .estimatedDurationSec)
+        self.createdAtMs = created
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? created
+        let decodedCategory = try c.decodeIfPresent(String.self, forKey: .category)
+        self.category = RecordCategory.normalize(decodedCategory, resortId: resortId)
+        self.regionName = try c.decodeIfPresent(String.self, forKey: .regionName)
+        self.locationLabel = try c.decodeIfPresent(String.self, forKey: .locationLabel)
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes)
+        self.isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
+    }
 
     var waypoints: [RouteWaypoint] {
         guard let data = waypointsJson.data(using: .utf8),

@@ -51,6 +51,30 @@ final class DatabaseAndPackRepoRegressionTests: XCTestCase {
         XCTAssertEqual(fetchedPoints.count, 2)
         XCTAssertEqual(fetchedSegments.count, 1)
 
+        // Critical regression: re-upserting an existing track (e.g., saving final stats)
+        // must use ON CONFLICT DO UPDATE and NEVER fire ON DELETE CASCADE to wipe points/segments!
+        var updatedTrack = track
+        updatedTrack.title = "Morning Niseko (Updated)"
+        updatedTrack.totalDistanceM = 620
+        updatedTrack.skiRunCount = 2
+        await db.upsertTrack(updatedTrack)
+
+        let tracksAfterUpsert = await db.fetchTracks()
+        let pointsAfterUpsert = await db.fetchPoints(trackId: "track-1")
+        let segmentsAfterUpsert = await db.fetchSegments(trackId: "track-1")
+        XCTAssertEqual(tracksAfterUpsert.count, 1)
+        XCTAssertEqual(tracksAfterUpsert.first?.title, "Morning Niseko (Updated)")
+        XCTAssertEqual(tracksAfterUpsert.first?.totalDistanceM ?? 0, 620, accuracy: 0.01)
+        XCTAssertEqual(pointsAfterUpsert.count, 2, "Re-upserting track wiped track_points via CASCADE!")
+        XCTAssertEqual(segmentsAfterUpsert.count, 1, "Re-upserting track wiped track_segments via CASCADE!")
+
+        // Regression: replaceSegments must ROLLBACK (not commit partial delete) when an FK violation occurs
+        await db.replaceSegments(trackId: "track-1", segments: [
+            TrackSegment(id: 0, trackId: "nonexistent-track-fk", seq: 0, kind: "run", startTimeMs: 0, endTimeMs: 1000, startSeq: 0, endSeq: 1, distanceM: 10, eleDeltaM: -5, maxSpeedKmh: 20, avgSpeedKmh: 15),
+        ])
+        let segmentsAfterFailedReplace = await db.fetchSegments(trackId: "track-1")
+        XCTAssertEqual(segmentsAfterFailedReplace.count, 1, "Failed replaceSegments must roll back prior segments")
+
         await db.deleteTrack(id: "track-1")
         let afterTracks = await db.fetchTracks()
         let afterPoints = await db.fetchPoints(trackId: "track-1")
